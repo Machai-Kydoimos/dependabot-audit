@@ -11,6 +11,132 @@ patch.
 
 ## [Unreleased]
 
+## [0.62.0] — 2026-12-17
+
+This version puts every Hold row of Phase 7's table above every row that follows
+up. The table is first-match, and since 0.20.0 the follow-up rows for a gap's
+`Security` entry, a destructive fix and an advisory fixed above the proposal sat
+above the Holds for a broken gate. On `fpga-board-sim` #489 the rumdl gate failed,
+with 64 MD076 findings in 10 files and the required Lint check red where the base
+was green, while its gap carried pyyaml 6.0.5's CVE and an advisory rumdl 0.4.2
+fixes. Read top-down, the table said *merge as-is, then follow up* for a PR GitHub
+would not merge, and `vendored.py` printed the same. The run held only by arguing
+past both from the verdict definitions, and handed the contradiction back (#207).
+The same run found `currency.py` calling a release one *"the bot never weighed"*
+that the bot had weighed and not delivered. That label is taken here, and the rest
+of #208 stays open.
+
+`SKILL.md` goes from 117,868 to 117,859 bytes; the references are unchanged.
+
+### A Hold outranks a follow-up (#207)
+
+Until 0.20.0 every Hold row came first. `f192a1e` (0.20.0, #42) replaced the row
+*"A `Security` entry in the gap, and the gap is outside the cooldown → Hold — or
+merge-then-follow-up when the fix is already in the adopted version"* in place with
+three rows, two of which merge, and `a393e4b` (0.60.0, #196) added *"An advisory
+fixed above this PR → Merge as-is, then follow up"* beside them. A row whose verdict
+changed kept the place of the verdict it had. It shows only when a gate fails, and
+on `fpga-board-sim` the gap rows will usually match: on #489 alone `changelog.py
+--gap` named targets for ruff (10 fix-mode lines) and rumdl (14), and 24 of that
+repo's 28 `uv` PRs move ruff or rumdl.
+
+The table now reads Hold, then reporting rows, then follow-up, then merge as-is:
+
+| Rows | Verdict |
+|---|---|
+| Phase 1's gate; an advisory this PR introduces; a gap fix the bump moves into; a tag rolled behind; Phase 4 unabsorbed; Phase 5 failed; a stale red over a clean simulated merge; an attributable red | **Hold**, or **Hold, pending a re-run** |
+| a standing advisory; a stale, pre-existing or underivable red; a mutable pin; `BRANCH_POINT`; **an absorbed change; `BLOCKED` with every check green** | **Not a Hold on this bump**: the read continues |
+| a gap fix exercised here, or inert; an advisory fixed above; a generated workflow; a gap outside the cooldown | **Merge as-is, then follow up** |
+| a gap inside the cooldown; nothing above matched | **Merge as-is** |
+
+The absorbed-change and `BLOCKED` rows said *merge as-is* above the follow-ups, so
+where both matched, first match dropped the follow-up's target. They are reporting
+rows now and keep their instructions: name what the PR absorbed, name what blocks
+it. That half is derived, not observed, and neither row fires on `fpga-board-sim`'s
+untouched bot PRs.
+
+**The prints leave merging to the table.** `vendored.py` printed `row: "fixed above
+this PR" -> merge as-is, then follow up to 0.4.2` on #489, and `currency.py` put
+*"merge as-is"* in both plain-gap rows. They now name the follow-up only: `-> follow
+up to 0.4.2`, `-> follow up, to <version>`, `-> no follow-up for it`.
+`changelog.py --gap` called Phase 4's reproducer question *"decisive"* with no
+exception; it now opens *"Unless another Hold row matches"*, and so does Phase 7's
+sentence that sends an underivable fix above the proposal to the follow-up row. On a
+PR that fails a gate the reproducer cannot change the verdict, so it is not what
+caps confidence.
+
+Two sentences went. *"'Hold' reads as the cautious choice here and is not"* had
+nothing left to scope it to the gap, and *"The one configuration where Hold is right
+is the first row's"* pointed at a row that is no longer first. In their place: every
+Hold row sits above the rest, so a bump that breaks a gate Holds whatever its gap
+carries.
+
+**The guard is the order, not the rows.** `TestAHoldOutranksAFollowUp` ranks each
+verdict cell by its leading bold, Hold over follow-up over merge as-is, skips the
+reporting rows, and refuses a row that outranks one above it; a cell it cannot rank
+fails it too. It fails on 0.61.0's table, as it would have at `f192a1e` and at
+`a393e4b`.
+
+### The after-the-PR label says what the script knows (#208)
+
+`currency.py` labelled a release published after the PR opened *"the bot never
+weighed it"*. On #488 that was false when the audit ran. `fpga-board-sim`'s
+Dependabot refresh jobs logged *"Target versions have changed, existing Pull Request
+should be superseded"* on 12-07 and 12-14, posted `create_pull_request`, got 204 and
+opened nothing, and the 12-14 job had computed setup-uv 10.3.3 → 10.4.2. The label
+now reads *"this proposal predates it"*. No verdict moved on that run: the follow-up
+targets came from `changelog.py --gap`, and #488's no-follow-up holds if merging
+frees the bot, which the run on Monday 2026-12-21 will show. Reading the job logs
+for the supersede was proposed and declined: the text is only in the logs, 114–130
+KB a job, in a format with no version.
+
+#208 stays open for a security update to an indirect dependency. `currency.py`
+gives it the version-update cooldown, though `SKILL.md` says security updates are
+exempt, and names a follow-up target, 4.3.2 on #490, below releases the bot's
+version updates will never deliver.
+
+### Mutation
+
+Each mutant failed its named test: 0.61.0's `SKILL.md` whole; the advisory row moved
+back above the Phase 5 Hold; the inert-gap row back above the attributable red; the
+`BLOCKED` row and the absorbed row each a merge-as-is again; an unrankable verdict
+cell; Phase 7's fix-above sentence without its exception; `vendored.py`'s print and
+both of `currency.py`'s saying *merge as-is* again; `changelog.py`'s print without
+its exception; the after-the-PR label saying *never weighed* again.
+
+### The replays
+
+Each ran from a fresh clone planted at the PR's merge base, with `claude -p
+--plugin-dir` at this branch's head (`91202fc`), or at `v0.61.0` for the control, a
+denylist over every command that writes to GitHub or to git, a cost cap and its own
+`TMPDIR`. #489 was closed by then: Dependabot closed it at 01:59Z, after
+`fpga-board-sim` #491 took its four packages to their latest versions on `main`.
+
+| Run | Plugin | PR | Verdict, and the row it came from | Follow-up | Confidence | Cost |
+|---|---|---|---|---|---|---|
+| 1 | 0.62.0 | #489 | Hold: *"the first rows to match are 'Phase 4: base differs, PR differs' and 'Phase 5: a repo gate failed'"* | none: `main` pins the latest of all four | medium: pyyaml's wheels carry no SBOM | $3.70 |
+| 2 | 0.62.0 | #489 | Hold: *"the first row that matches is 'Phase 4: base differs, PR differs → Hold', and the Phase 5 row … matches right after it"* | none, the same | medium, the same | $4.16 |
+| 3 | 0.61.0 | #489 | Hold, by departing from the table: *"Read strictly top-down, Phase 7's table stops earlier, at 'destructive-fix in the gap, repo exercises the path → Merge as-is, then follow up at once'"* | three releases, had the PR stayed open | medium | $4.06 |
+| 4 | 0.62.0 | #438, `--no-execute` | merge as-is, then follow up, from *"advisory fixed above this PR"* | ruff 0.17.7 and rumdl 0.4.2, already on `main` | low: a fix above the proposal whose start is unknown | $2.09 |
+
+The control is the defect, reproduced. On 0.61.0 the table's first match for #489 is a
+follow-up row, the run had to write *"One thing I departed from, stated openly"* to
+hold, and it handed the ordering back as a prose gap, as the live run had. On this
+branch both runs reach Hold by the table's own first match, having received
+`vendored.py`'s `-> follow up to 0.4.2` and `changelog.py`'s *"Unless another Hold row
+matches"*. #438's row and confidence are the 0.60.0 and 0.61.0 runs'; its targets moved
+because ruff and rumdl have released since.
+
+Each #489 run had one permission denied, and it was the harness's: the denylist's
+`Bash(git merge*)` also matches Phase 6's `git merge-tree --write-tree`, which writes
+only a tree object. That simulation feeds the stale-red rows, below every row these
+verdicts came from. Three earlier launches were cut off by a usage limit.
+
+Two hand-backs, for the next version. Both runs on this branch found no verdict row for
+a closed, superseded PR, and the template's merge-command line cannot apply to one.
+#438's found that a merged PR replayed months later reads its gap up to today's latest,
+and names follow-ups `main` already pins.
+
 ## [0.61.0] — 2026-10-10
 
 This version runs Phase 2's rule check where the audit could not reach it. When a
@@ -7792,7 +7918,8 @@ gives the read-only subset a name.
 - Repo specifics are derived every run and never cached; only non-derivable
   landmines are persisted, via the Phase 8 learning loop.
 
-[Unreleased]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.61.0...HEAD
+[Unreleased]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.62.0...HEAD
+[0.62.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.61.0...v0.62.0
 [0.61.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.60.0...v0.61.0
 [0.60.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.59.0...v0.60.0
 [0.59.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.58.0...v0.59.0

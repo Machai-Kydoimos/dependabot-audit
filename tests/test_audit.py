@@ -1814,7 +1814,7 @@ class TestAVulnerabilitySaysWhichWayItPoints(unittest.TestCase):
         )
         self.assertEqual(code, 1, out)
         self.assertIn("VULN requests==2.32.4: GHSA-gc5v-m9x4-r6x2, PYSEC-2026-2275", out)
-        self.assertIn('row: "fixed above this PR" -> merge as-is, then follow up to 2.34.2', out)
+        self.assertIn('row: "fixed above this PR" -> follow up to 2.34.2', out)
         self.assertIn(
             "FIXED BY THIS PR  requests 2.31.0 -> 2.32.4: GHSA-9hjg-9r4m-mvj7, "
             "GHSA-9wx4-h78v-vm56, PYSEC-2026-1872, PYSEC-2026-1873",

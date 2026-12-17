@@ -324,7 +324,10 @@ class TestTheCorpusIsFrozen(unittest.TestCase):
     # v0.61.0, 2026-10-09 — Phase 2's rule check moved into `rulecheck.py` (#181):
     # `uv-lock.md`'s section (8,963 -> 1,522 bytes) and `SKILL.md`'s three paragraphs
     # and table cell restating it. The script's docstring carries the traps.
-    BUDGET: ClassVar[dict[str, int]] = {"SKILL.md": 117_868, "references": 124_651}
+    # v0.62.0, 2026-12-17 — Phase 7's table ordered by verdict (#207): the rows moved
+    # and two became reporting rows at no cost, and the two sentences that read as
+    # covering a failed gate came out, paying for the fix-above sentence's exception.
+    BUDGET: ClassVar[dict[str, int]] = {"SKILL.md": 117_859, "references": 124_651}
 
     def test_the_skill_does_not_grow(self) -> None:
         size = (SKILLS / "SKILL.md").stat().st_size

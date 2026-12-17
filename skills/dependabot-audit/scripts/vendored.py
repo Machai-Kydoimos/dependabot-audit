@@ -450,7 +450,10 @@ def row(present: dict[str, bool | None], latest: str = "") -> str:
     if kind == HOLD:
         return f'"{INTRODUCED}" -> Hold' + (f"; {latest} does not ship it" if lat is False else "")
     if kind == FOLLOW_UP:
-        return f'"{FIXED_ABOVE}" -> merge as-is, then follow up to {latest}'
+        # The follow-up only: merging is the table's, and every Hold row sits above
+        # this one. Saying "merge as-is" here told #489's run to merge a PR whose
+        # required Lint check failed (#207).
+        return f'"{FIXED_ABOVE}" -> follow up to {latest}'
     if unknown:
         return f'"{UNDERIVABLE}" -> {NOT_A_HOLD}, whichever way it points'
     if not pro and lat:

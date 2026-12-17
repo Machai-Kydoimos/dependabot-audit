@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Phase 2's currency: each release above the proposal, dated the way the bot dates it.
 
-Phase 7's table has two rows for a plain gap: *outside the cooldown, merge and
-follow up*, and *inside the window, merge and offer no follow-up*. Until 0.59.0 a run
-chose between them by hand, from a one-line boundary and `audit.py`'s release
-dates, and two replays of `fpga-board-sim` #436 (setup-uv v10.0.1 -> v10.1.0) took
-different rows on the same evidence (#187).
+Phase 7's table has two rows for a plain gap: *outside the cooldown, follow up*,
+and *inside the window, offer no follow-up*. Both sit below every Hold row, so
+neither says whether the PR merges (#207). Until 0.59.0 a run chose between them
+by hand, from a one-line boundary and `audit.py`'s release dates, and two replays
+of `fpga-board-sim` #436 (setup-uv v10.0.1 -> v10.1.0) took different rows on the
+same evidence (#187).
 
 **The dates were not the bot's either.** `audit.py` dates a PyPI release by its
 first file. Dependabot reads pypi.org's JSON API and keeps the *last* file it lists
@@ -26,9 +27,9 @@ The window is 3 days unless the config sets one (`DEFAULT_COOLDOWN_DAYS` in
 `updater/lib/dependabot/job.rb`), and it is measured when the bot runs, which is
 when it opens the PR. So every release above the proposal gets a label:
 
-  after the PR opened     the bot never weighed it
-  inside the window       the bot was waiting: "merge as-is", no follow-up for it
-  outside the window      the bot passed it over: "merge as-is, then follow up"
+  after the PR opened     this proposal predates it: no follow-up for it
+  inside the window       the bot was waiting: no follow-up for it
+  outside the window      the bot passed it over: follow up
 
 **The default is never assumed where it may not hold.** A `cooldown:` block of
 `default-days` alone sets the window. A richer one, a Renovate PR, or a config
@@ -103,7 +104,10 @@ UNLESS = "  row, unless the gap carries a Security entry or a fix-mode fix: "
 
 AFTER, INSIDE, OUTSIDE, UNDATED = "after", "inside", "outside", "undated"
 LABELS = {
-    AFTER: "after the PR opened: the bot never weighed it",
+    # Not "the bot never weighed it": a bot run after the PR opened can weigh it and
+    # still not deliver it. fpga-board-sim's refresh jobs logged "should be
+    # superseded" for #488 and #489 and opened nothing (#208).
+    AFTER: "after the PR opened: this proposal predates it",
     INSIDE: "inside the window when the PR opened: the bot was waiting",
     OUTSIDE: "outside the window when the PR opened: the bot passed it over",
     UNDATED: "undated: the registry gives no time for it",
@@ -245,13 +249,10 @@ def row(labelled: list[tuple[Release, str | None]]) -> str:
     """The plain-gap row of Phase 7's table these labels select."""
     passed = [r for r, lab in labelled if lab == OUTSIDE]
     if passed:
-        return (
-            '"A gap exists, outside the cooldown" -> merge as-is, then follow up, '
-            f"to {passed[-1].version}"
-        )
+        return f'"A gap exists, outside the cooldown" -> follow up, to {passed[-1].version}'
     if any(lab is None or lab == UNDATED for _, lab in labelled):
         return "underivable: a release above could not be placed, so neither gap row applies"
-    return '"A gap exists inside the cooldown window" -> merge as-is, and no follow-up for it'
+    return '"A gap exists inside the cooldown window" -> no follow-up for it'
 
 
 # --- what moved, and what the registries say ---------------------------------------

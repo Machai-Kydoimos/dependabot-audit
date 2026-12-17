@@ -1698,7 +1698,12 @@ class TestFixModeLinesInTheProseAreListed(ChangelogHarness):
             "IN THE GAP: 19 fix-mode line(s) in a tool this repo runs in write mode", flat
         )
         self.assertIn("The follow-up's target is v0.2.78, cooldown notwithstanding", flat)
-        self.assertIn("Whether this PR merges first is the verdict", flat)
+        # Decisive only where no other Hold row matches: since 0.62.0 every Hold row
+        # sits above the gap's, and #489 failed a gate whichever way its fixes began.
+        self.assertIn(
+            "Unless another Hold row matches, whether this PR merges first is the verdict",
+            flat,
+        )
         self.assertIn("decisive, and underivable without it", flat)
         self.assertNotIn("differ only", flat)
 
