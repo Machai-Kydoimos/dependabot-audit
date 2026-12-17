@@ -547,10 +547,13 @@ class TestTheRowIsTheTables(Harness):
         merge as-is; the 0.57.0 replay said merge, then follow up."""
         code, out = self.run_main(self.pr_436(), 436)
         self.assertEqual(code, 1, out)
-        self.assertIn("after the PR opened: the bot never weighed it", out)
+        self.assertIn("after the PR opened: this proposal predates it", out)
         self.assertIn('"A gap exists inside the cooldown window" -> no follow-up for it', out)
-        # Neither row decides the merge, which sits above them in the table (#207).
+        # Neither row decides the merge, which sits above them in the table (#207),
+        # and a bot run after the PR can weigh a release and still not deliver it:
+        # fpga-board-sim's refresh jobs did, for #488 and #489 (#208).
         self.assertNotIn("merge as-is", out)
+        self.assertNotIn("never weighed", out)
 
     def test_a_release_the_bot_passed_over_selects_the_follow_up_row(self):
         world = self.pr_443()

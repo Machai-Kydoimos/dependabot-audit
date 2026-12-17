@@ -22,6 +22,9 @@ was green, while its gap carried pyyaml 6.0.5's CVE and an advisory rumdl 0.4.2
 fixes. Read top-down, the table said *merge as-is, then follow up* for a PR GitHub
 would not merge, and `vendored.py` printed the same. The run held only by arguing
 past both from the verdict definitions, and handed the contradiction back (#207).
+The same run found `currency.py` calling a release one *"the bot never weighed"*
+that the bot had weighed and not delivered. That label is taken here, and the rest
+of #208 stays open.
 
 `SKILL.md` goes from 117,868 to 117,859 bytes; the references are unchanged.
 
@@ -74,6 +77,24 @@ reporting rows, and refuses a row that outranks one above it; a cell it cannot r
 fails it too. It fails on 0.61.0's table, as it would have at `f192a1e` and at
 `a393e4b`.
 
+### The after-the-PR label says what the script knows (#208)
+
+`currency.py` labelled a release published after the PR opened *"the bot never
+weighed it"*. On #488 that was false when the audit ran. `fpga-board-sim`'s
+Dependabot refresh jobs logged *"Target versions have changed, existing Pull Request
+should be superseded"* on 12-07 and 12-14, posted `create_pull_request`, got 204 and
+opened nothing, and the 12-14 job had computed setup-uv 10.3.3 → 10.4.2. The label
+now reads *"this proposal predates it"*. No verdict moved on that run: the follow-up
+targets came from `changelog.py --gap`, and #488's no-follow-up holds if merging
+frees the bot, which the run on Monday 2026-12-21 will show. Reading the job logs
+for the supersede was proposed and declined: the text is only in the logs, 114–130
+KB a job, in a format with no version.
+
+#208 stays open for a security update to an indirect dependency. `currency.py`
+gives it the version-update cooldown, though `SKILL.md` says security updates are
+exempt, and names a follow-up target, 4.3.2 on #490, below releases the bot's
+version updates will never deliver.
+
 ### Mutation
 
 Each mutant failed its named test: 0.61.0's `SKILL.md` whole; the advisory row moved
@@ -81,7 +102,7 @@ back above the Phase 5 Hold; the inert-gap row back above the attributable red; 
 `BLOCKED` row and the absorbed row each a merge-as-is again; an unrankable verdict
 cell; Phase 7's fix-above sentence without its exception; `vendored.py`'s print and
 both of `currency.py`'s saying *merge as-is* again; `changelog.py`'s print without
-its exception.
+its exception; the after-the-PR label saying *never weighed* again.
 
 ## [0.61.0] — 2026-10-10
 

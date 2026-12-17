@@ -27,7 +27,7 @@ The window is 3 days unless the config sets one (`DEFAULT_COOLDOWN_DAYS` in
 `updater/lib/dependabot/job.rb`), and it is measured when the bot runs, which is
 when it opens the PR. So every release above the proposal gets a label:
 
-  after the PR opened     the bot never weighed it: no follow-up for it
+  after the PR opened     this proposal predates it: no follow-up for it
   inside the window       the bot was waiting: no follow-up for it
   outside the window      the bot passed it over: follow up
 
@@ -104,7 +104,10 @@ UNLESS = "  row, unless the gap carries a Security entry or a fix-mode fix: "
 
 AFTER, INSIDE, OUTSIDE, UNDATED = "after", "inside", "outside", "undated"
 LABELS = {
-    AFTER: "after the PR opened: the bot never weighed it",
+    # Not "the bot never weighed it": a bot run after the PR opened can weigh it and
+    # still not deliver it. fpga-board-sim's refresh jobs logged "should be
+    # superseded" for #488 and #489 and opened nothing (#208).
+    AFTER: "after the PR opened: this proposal predates it",
     INSIDE: "inside the window when the PR opened: the bot was waiting",
     OUTSIDE: "outside the window when the PR opened: the bot passed it over",
     UNDATED: "undated: the registry gives no time for it",
