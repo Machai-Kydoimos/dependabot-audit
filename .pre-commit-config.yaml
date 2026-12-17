@@ -14,7 +14,7 @@
 # repo has no lockfile and no dependencies by design, so the rev is the only one.)
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6
+    rev: v0.17.7
     hooks:
       # Lint before format, per Astral's ordering guidance, so `--fix` output is
       # then reformatted.
@@ -29,7 +29,7 @@ repos:
         exclude: ^integration/fixtures/
 
   - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v2.4.1
+    rev: v2.5.0
     hooks:
       # mirrors-mypy builds an isolated environment, which is normally the reason
       # to avoid it: a project's own dependencies are missing from it and
