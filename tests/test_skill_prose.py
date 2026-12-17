@@ -2023,6 +2023,72 @@ class TestSecurityEvidenceOutranksTheCooldown(SkillHarness):
         )
 
 
+class TestAHoldOutranksAFollowUp(SkillHarness):
+    """#207. The table is first-match, and three follow-up rows sat above the Holds.
+
+    Until 0.20.0 every Hold row came first. `f192a1e` (#42) replaced the row *"A
+    `Security` entry in the gap, and the gap is outside the cooldown -> Hold"* in
+    place with three rows, two of which merge, and `a393e4b` (#196) put *"An
+    advisory fixed above this PR -> Merge as-is, then follow up"* beside them. A row
+    whose verdict changed kept the place of the verdict it had.
+
+    `fpga-board-sim` #489 failed its rumdl gate (64 MD076 findings in 10 files, the
+    required Lint check red and green on the base) while its gap carried pyyaml
+    6.0.5's CVE and an advisory rumdl 0.4.2 fixes. Read top-down, the table said
+    merge as-is, then follow up, and `vendored.py` printed the same. The run held
+    only by arguing past both, from the verdict definitions.
+
+    So the guard is the order, not the rows: no row carries a stronger verdict than
+    a row above it. A reporting row (*not a Hold*) continues the read and has no
+    rank, which is why the absorbed-change and `BLOCKED` rows became reporting rows
+    rather than merge-as-is rows above the follow-ups, where first match dropped a
+    follow-up's target.
+    """
+
+    RANKS = ("merge as-is", "follow-up", "hold")
+
+    @staticmethod
+    def _kind(verdict: str) -> str | None:
+        """The verdict cell's rank, read off its leading bold; None for a reporting row."""
+        cell = verdict.lower()
+        if cell.startswith("**not a hold"):
+            return None
+        if cell.startswith("**hold"):
+            return "hold"
+        if cell.startswith("**merge as-is, then follow up"):
+            return "follow-up"
+        if cell.startswith("**merge as-is"):
+            return "merge as-is"
+        raise AssertionError(f"a verdict cell this guard cannot rank: {verdict!r}")
+
+    def _ranked(self) -> list[tuple[str, str]]:
+        """(rank, evidence) for every ranked row, top to bottom."""
+        for rows in tables(dict(self.phases)[7]):
+            if rows and "evidence" in rows[0].lower() and "verdict" in rows[0].lower():
+                ranked = []
+                for row in rows[2:]:
+                    cells = [c.strip() for c in row.strip().strip("|").split("|")]
+                    kind = self._kind(cells[-1])
+                    if kind:
+                        ranked.append((kind, cells[0]))
+                return ranked
+        self.fail("Phase 7 has no `| Evidence | Verdict |` table")
+
+    def test_no_row_carries_a_stronger_verdict_than_a_row_above_it(self):
+        for (upper, upper_evidence), (lower, evidence) in itertools.pairwise(self._ranked()):
+            self.assertGreaterEqual(
+                self.RANKS.index(upper),
+                self.RANKS.index(lower),
+                f"'{evidence}' says {lower}, below '{upper_evidence}', which says {upper}. "
+                f"The table is first-match, so the {upper} is reached first wherever both "
+                f"match: #489 failed its gate and read merge as-is, then follow up (#207)",
+            )
+
+    def test_every_rank_is_still_in_the_table(self):
+        """An ordering over rows that no longer include a Hold passes vacuously."""
+        self.assertEqual({kind for kind, _ in self._ranked()}, set(self.RANKS))
+
+
 class TestFrontmatter(SkillHarness):
     """0.1.9 shipped `tools:`, which is not a field and withheld nothing.
 
@@ -5332,9 +5398,11 @@ class TestAFixAboveTheProposalIsMeasuredWhereCodeMayRun(SkillHarness):
             "Phase 7 runs under --no-execute; it may not be where the code runs",
         )
         self.assertIn(
-            "the hold row's input was never established, so the verdict is the follow-up row's",
+            "the hold row's input was never established, so, unless another hold row "
+            "matches, the verdict is the follow-up row's",
             phase7,
-            "first match: with the Hold row's input unestablished, the follow-up row is next",
+            "first match: with the Hold row's input unestablished, the follow-up row is "
+            "next -- unless a Hold row above it matches, which #489's failed gate did (#207)",
         )
         self.assertIn(
             "and confidence is **low**: that input could make it a hold",

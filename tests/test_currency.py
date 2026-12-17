@@ -542,15 +542,15 @@ class TestTheBotsDateIsTheLastFileListed(Harness):
 
 
 class TestTheRowIsTheTables(Harness):
-    def test_releases_the_bot_never_weighed_offer_no_follow_up(self):
+    def test_releases_after_the_pr_opened_offer_no_follow_up(self):
         """#436: v10.2.0 came a week after the PR opened. The 0.56.0 replay said
         merge as-is; the 0.57.0 replay said merge, then follow up."""
         code, out = self.run_main(self.pr_436(), 436)
         self.assertEqual(code, 1, out)
         self.assertIn("after the PR opened: the bot never weighed it", out)
-        self.assertIn(
-            '"A gap exists inside the cooldown window" -> merge as-is, and no follow-up', out
-        )
+        self.assertIn('"A gap exists inside the cooldown window" -> no follow-up for it', out)
+        # Neither row decides the merge, which sits above them in the table (#207).
+        self.assertNotIn("merge as-is", out)
 
     def test_a_release_the_bot_passed_over_selects_the_follow_up_row(self):
         world = self.pr_443()
@@ -558,9 +558,8 @@ class TestTheRowIsTheTables(Harness):
         code, out = self.run_main(world)
         self.assertEqual(code, 1, out)
         self.assertIn("outside the window when the PR opened: the bot passed it over", out)
-        self.assertIn(
-            '"A gap exists, outside the cooldown" -> merge as-is, then follow up, to 0.2.78', out
-        )
+        self.assertIn('"A gap exists, outside the cooldown" -> follow up, to 0.2.78', out)
+        self.assertNotIn("merge as-is", out)
 
     def test_the_target_is_the_newest_release_the_bot_passed_over(self):
         """On 2026-10-01T00:00Z, 0.2.77 was over three days old and 0.2.78 was not."""

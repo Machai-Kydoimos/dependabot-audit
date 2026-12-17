@@ -515,7 +515,7 @@ class TestAnAdvisorySaysWhichWayItPoints(Harness):
             {"ruff": "0.16.9"},
         )
         _, out, _ = self.go(self.hit(), pypi=pypi)
-        self.assertIn('row: "fixed above this PR" -> merge as-is, then follow up to 0.16.9', out)
+        self.assertIn('row: "fixed above this PR" -> follow up to 0.16.9', out)
         self.assertIn("RESULT: FOUND -- 1 advisory in the export; the rows select 0 Hold, 1", out)
 
     def test_one_on_a_pin_the_pr_left_alone_is_standing_without_asking(self):
@@ -566,7 +566,7 @@ class TestAnAdvisorySaysWhichWayItPoints(Harness):
             {"requests": "2.34.2"},
         )
         _, out, _ = self.go(fake, pypi=pypi)
-        self.assertIn('row: "fixed above this PR" -> merge as-is, then follow up to 2.34.2', out)
+        self.assertIn('row: "fixed above this PR" -> follow up to 2.34.2', out)
 
 
 if __name__ == "__main__":

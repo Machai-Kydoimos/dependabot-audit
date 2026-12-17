@@ -1536,7 +1536,9 @@ def main() -> int:
     # target at all. So the target is printed here, where the gap's fixes are. Under
     # 0.60.0 a run dropped it again with this line in hand, and the sentence came out.
     # A run then read "differ only in whether this PR merges first" as not decisive and
-    # gave medium, so the print says that difference is the verdict.
+    # gave medium, so the print says that difference is the verdict. It is decisive
+    # only where no other Hold row matches: since 0.62.0 every Hold row sits above the
+    # gap's, so a PR that fails a gate Holds whichever way the reproducer points (#207).
     shapes = []
     if args.gap and args.write_mode and fixes:
         shapes.append(f"{len(fixes)} fix-mode line(s) in a tool this repo runs in write mode")
@@ -1546,9 +1548,9 @@ def main() -> int:
         print(
             f"IN THE GAP: {' and '.join(shapes)}.\n"
             f"The follow-up's target is {args.new}, cooldown notwithstanding: Phase 7's rows\n"
-            "for a fix above the proposal all end there. Whether this PR merges first is\n"
-            "the verdict and Phase 4's reproducer question: decisive, and underivable\n"
-            "without it."
+            "for a fix above the proposal all end there. Unless another Hold row matches,\n"
+            "whether this PR merges first is the verdict and Phase 4's reproducer\n"
+            "question: decisive, and underivable without it."
         )
     prose = [(s, e) for s, e, label in index if label.startswith("rung ")]
     span = f"lines {prose[0][0]}-{prose[-1][1]}" if prose else "the prose rungs"

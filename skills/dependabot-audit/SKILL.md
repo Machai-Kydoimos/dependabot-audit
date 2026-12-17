@@ -1575,9 +1575,6 @@ there by exhaustion is indistinguishable in the report from no finding at all.
 | An advisory **introduced by this PR**: the proposal carries it and the current pin does not | **Hold.** Merging is what adopts it |
 | An advisory **standing** (the current pin carries it too), **fixed by this PR**, **introduced above this PR** or **underivable** | **Not a Hold on this bump.** Report it as its row words it |
 | A `Security` entry or a destructive-fix bug in the gap, and the bump moves **into** it — the version being adopted is affected where the **current pin** is not | **Hold.** Merging is what increases exposure here; take the fixed version instead |
-| A `Security` entry or a destructive-fix bug in the gap, **and this repo exercises the affected path** — cooldown notwithstanding | **Merge as-is, then follow up at once.** The bump is still an improvement; the urgency is the follow-up's |
-| A `Security` entry or a destructive-fix bug in the gap, **inert here** — cooldown notwithstanding | **Merge as-is, then follow up** on the merits. The evidence is real and the exposure is not |
-| An advisory **fixed above this PR**: the latest no longer carries it — cooldown notwithstanding | **Merge as-is, then follow up** to the release its row names, at once where this repo exercises the affected path |
 | Actions: the tag rolled **behind** the proposed SHA | **Hold.** Close the bot's PR and replace it by hand; a bot cannot express a downgrade |
 | Phase 4: base differs, PR differs — the change is real and unabsorbed | **Hold** |
 | Phase 5: the frozen install failed, or a repo gate failed | **Hold** |
@@ -1590,8 +1587,11 @@ there by exhaustion is indistinguishable in the report from no finding at all.
 | `BRANCH_POINT=rewritten` — the base branch was rewritten under this PR | **Not a Hold on this bump.** A fact about the branch, not the dependency. Report it, and say that Phase 4's tree came from `$SCRATCH/tip-<N>`. Phase 1's gate needs no substitution — it reads the bot's own commits — unless the authorship split was *also* underivable, where it answers `underivable` and that caps confidence |
 | `BRANCH_POINT=suspect` — non-bot commits above the base, no force-push event | **Not a Hold.** Corroboration without the authority: read the commits, report what they changed, and say the base was *not* substituted on it alone |
 | `BRANCH_POINT=underivable` — the event list could not be read | **Not a Hold**, and not `ok` either. Report that the merge base was never proved to be the branch point, which caps confidence at **medium** — or **low** where the scope diff is what the verdict turns on |
-| Phase 4: base differs, PR agrees — real and already absorbed | **Merge as-is**, naming what the PR absorbed and how |
-| `mergeStateStatus: BLOCKED` with every check green | **Merge as-is** on the bump's merits; name what blocks it, usually `reviewDecision` |
+| Phase 4: base differs, PR agrees — real and already absorbed | **Not a Hold on this bump.** Name what the PR absorbed and how |
+| `mergeStateStatus: BLOCKED` with every check green | **Not a Hold on this bump.** Name what blocks it, usually `reviewDecision` |
+| A `Security` entry or a destructive-fix bug in the gap, **and this repo exercises the affected path** — cooldown notwithstanding | **Merge as-is, then follow up at once.** The bump is still an improvement; the urgency is the follow-up's |
+| A `Security` entry or a destructive-fix bug in the gap, **inert here** — cooldown notwithstanding | **Merge as-is, then follow up** on the merits. The evidence is real and the exposure is not |
+| An advisory **fixed above this PR**: the latest no longer carries it — cooldown notwithstanding | **Merge as-is, then follow up** to the release its row names, at once where this repo exercises the affected path |
 | Actions: the workflow file is generated (`DO NOT EDIT`) | **Merge as-is, then follow up** on the generator — this bump is transient without it |
 | A gap exists, outside the cooldown, nothing security-shaped in it | **Merge as-is, then follow up** |
 | A gap exists **inside** the cooldown window, nothing security-shaped in it | **Merge as-is.** Do *not* offer a follow-up: it hand-lands the release the control exists to delay |
@@ -1624,9 +1624,10 @@ proposed and fixed versions (`references/uv-lock.md` § Phase 4). **Where Phase 
 did not run** — `--no-execute`, `$MAY_EXECUTE=no`, or an ecosystem that cannot
 run the tool — the answer is **underivable**. It is not decided here, because
 deciding it means running the code under audit. The Hold row's input was never
-established, so the verdict is the follow-up row's, and confidence is **low**:
-that input could make it a Hold. **The fixed version is the target either
-way**, since both rows end there, and `changelog.py --gap` names it.
+established, so, unless another Hold row matches, the verdict is the follow-up
+row's, and confidence is **low**: that input could make it a Hold. **The fixed
+version is the target either way**, since both rows end there, and
+`changelog.py --gap` names it.
 
 **The cooldown decides Hold-versus-follow-up. It never decides whether to look.**
 The wait exempts Dependabot's *security updates* — the advisory-driven kind — and
@@ -1652,15 +1653,15 @@ Neither had a CVE, a GHSA, or an OSV hit — `audit.py` reported no known
 vulnerabilities across 37 packages, correctly, and the changelog was the only
 place either existed. Both were inside the cooldown.
 
-**Exposure sets the urgency of the follow-up, not the verdict**, and the reason
-is worth being exact about, because "Hold" reads as the cautious choice here and
-is not. The gap is *newer* than what the PR proposes, so the bump moves toward
-the fix and never away from it: holding the second case above leaves the repo on
-a version carrying **both** destructive bugs rather than one carrying neither
-more of them. Its maintainer merged and followed up four minutes later, which is
-what the row now says. The one configuration where Hold is right is the first
-row's — the bug lives in the version being *adopted*, so merging is the thing
-that increases exposure.
+**Exposure sets the urgency of the follow-up, not the verdict.** The gap is
+*newer* than what the PR proposes, so the bump moves toward the fix and never
+away from it: holding the second case above leaves the repo on a version
+carrying **both** destructive bugs rather than one carrying neither more of
+them. Its maintainer merged and followed up four minutes later, which is what
+the row now says. Of the gap's rows only the one where the bump moves **into**
+the bug Holds, since merging is then what increases exposure. Every Hold row
+sits above the rest, so a bump that breaks a gate Holds whatever its gap
+carries.
 
 **When phases disagree, this is the precedence** — and they are *expected* to
 disagree, which is why more than one of them exists:

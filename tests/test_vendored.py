@@ -408,7 +408,10 @@ class TestEachAdvisoryNamesItsRow(Harness):
         _, out, _ = self.run_main(
             ["--package", "ruff", "--current", "0.16.7", "--proposed", "0.16.8"]
         )
-        self.assertIn('row: "fixed above this PR" -> merge as-is, then follow up to 0.16.9', out)
+        self.assertIn('row: "fixed above this PR" -> follow up to 0.16.9', out)
+        # Merging is the table's: every Hold row sits above this one, and the print
+        # that said "merge as-is" told #489's run to merge past a failed gate (#207).
+        self.assertNotIn("merge as-is", out)
 
     def test_an_advisory_this_pr_introduces_is_a_hold(self):
         self.two_releases(
