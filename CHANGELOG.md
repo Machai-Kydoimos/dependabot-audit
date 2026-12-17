@@ -104,6 +104,39 @@ cell; Phase 7's fix-above sentence without its exception; `vendored.py`'s print 
 both of `currency.py`'s saying *merge as-is* again; `changelog.py`'s print without
 its exception; the after-the-PR label saying *never weighed* again.
 
+### The replays
+
+Each ran from a fresh clone planted at the PR's merge base, with `claude -p
+--plugin-dir` at this branch's head (`91202fc`), or at `v0.61.0` for the control, a
+denylist over every command that writes to GitHub or to git, a cost cap and its own
+`TMPDIR`. #489 was closed by then: Dependabot closed it at 01:59Z, after
+`fpga-board-sim` #491 took its four packages to their latest versions on `main`.
+
+| Run | Plugin | PR | Verdict, and the row it came from | Follow-up | Confidence | Cost |
+|---|---|---|---|---|---|---|
+| 1 | 0.62.0 | #489 | Hold: *"the first rows to match are 'Phase 4: base differs, PR differs' and 'Phase 5: a repo gate failed'"* | none: `main` pins the latest of all four | medium: pyyaml's wheels carry no SBOM | $3.70 |
+| 2 | 0.62.0 | #489 | Hold: *"the first row that matches is 'Phase 4: base differs, PR differs → Hold', and the Phase 5 row … matches right after it"* | none, the same | medium, the same | $4.16 |
+| 3 | 0.61.0 | #489 | Hold, by departing from the table: *"Read strictly top-down, Phase 7's table stops earlier, at 'destructive-fix in the gap, repo exercises the path → Merge as-is, then follow up at once'"* | three releases, had the PR stayed open | medium | $4.06 |
+| 4 | 0.62.0 | #438, `--no-execute` | merge as-is, then follow up, from *"advisory fixed above this PR"* | ruff 0.17.7 and rumdl 0.4.2, already on `main` | low: a fix above the proposal whose start is unknown | $2.09 |
+
+The control is the defect, reproduced. On 0.61.0 the table's first match for #489 is a
+follow-up row, the run had to write *"One thing I departed from, stated openly"* to
+hold, and it handed the ordering back as a prose gap, as the live run had. On this
+branch both runs reach Hold by the table's own first match, having received
+`vendored.py`'s `-> follow up to 0.4.2` and `changelog.py`'s *"Unless another Hold row
+matches"*. #438's row and confidence are the 0.60.0 and 0.61.0 runs'; its targets moved
+because ruff and rumdl have released since.
+
+Each #489 run had one permission denied, and it was the harness's: the denylist's
+`Bash(git merge*)` also matches Phase 6's `git merge-tree --write-tree`, which writes
+only a tree object. That simulation feeds the stale-red rows, below every row these
+verdicts came from. Three earlier launches were cut off by a usage limit.
+
+Two hand-backs, for the next version. Both runs on this branch found no verdict row for
+a closed, superseded PR, and the template's merge-command line cannot apply to one.
+#438's found that a merged PR replayed months later reads its gap up to today's latest,
+and names follow-ups `main` already pins.
+
 ## [0.61.0] — 2026-10-10
 
 This version runs Phase 2's rule check where the audit could not reach it. When a
