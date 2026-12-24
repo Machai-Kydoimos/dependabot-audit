@@ -11,7 +11,7 @@ patch.
 
 ## [Unreleased]
 
-## [0.63.0] — 2026-12-24
+## [0.63.0] — 2026-12-25
 
 An audit whose PR moved underneath it could not finish as instructed. Phase 7 re-checks
 the head before the report and said to *"re-run from Phase 1"*, but Phase 1 sources the
@@ -105,6 +105,63 @@ three facts about GitHub this rests on.
 - **An audit the scope gate stopped leaves only the `pr-<N>` branch.** The template said
   it had *"exactly the same litter as one that ran to the end"*, which stopped being
   true when 0.38.0 made the worktrees conditional.
+
+### Mutation
+
+Each mutant failed its named test: Phase 7 sending a moved head to Phase 1 again, or
+to Phase 0 without `cleanup.py`; its head check made unable to fail; Phase 0's refusal
+without `cleanup.py`; either `ci_state.py` print without the remedy; `runner_id` read
+as empty only at `0`, only at `null`, or where the key is missing; `steps` read in its
+place; a job that cannot be read ending the phase; the void dropped at the PR's end, at
+the comparison's or at the `$BASE_SHA` fallback, and applied to a job that ran; either
+query without the job's URL; CodeQL's check read as a job; the row without its advice;
+`pre-commit` out of the list again; and the sample row back, with a line break inside
+the phrase.
+
+### Replayed
+
+The first two are the shipped commands against real PRs, and the last is two whole
+audits.
+
+**The labels**, 0.62.0's script beside this one, on six PRs:
+
+| PR | Red check | 0.62.0 | 0.63.0 |
+|---|---|---|---|
+| `fpga-board-sim` #494, #495 | one macOS job each, never ran | attributable | **underivable** |
+| `fpga-board-sim` #489 | two macOS jobs, never ran | attributable | **underivable** |
+| `fpga-board-sim` #489 | three that failed | attributable | attributable |
+| `fpga-board-sim` #424 | six that timed out, three that failed | attributable | attributable |
+| `mdcat` #6 | `test (ubuntu-latest)` | pre-existing | pre-existing |
+| `fpga-board-sim` #451 | none | | |
+
+Every exit code is the same under both. No PR has the comparison side of it, so two
+real commits were paired, #424's head against #489's as if that were its parent. `Test
+macOS + NVC` failed on the first and never ran on the second: pre-existing under
+0.62.0, **underivable** here. The two checks that ran and were red at both stay
+pre-existing.
+
+**The route**, on two PRs whose heads really moved, #481 (`uv.lock`) and #480 (actions).
+Only the start was planted: the handoff and `pr-<N>` at the bot's own commit, as an
+audit begun before the *Update branch* would have left them. From Phase 1, both failed
+the head check again. Through `cleanup.py` and Phase 0, both passed it.
+
+**Two audits**, on the open PRs the label finding came from, each by a fresh session in
+a fresh clone:
+
+| PR | Verdict | The macOS check, in the report's words | Follow-up | Confidence | Cost |
+|---|---|---|---|---|---|
+| #494, `setup-uv` 10.4.0 → 10.4.2 | merge as-is | *"underivable as a bump effect because it never ran"* | none, it is the latest | high | $1.57 |
+| #495, ruff, mypy, librt and mypy-extensions | merge as-is | *"cancelled: underivable, not required, and never got a runner"* | none, all four are the latest | medium: the mypy and librt wheels carry no SBOM | $2.24 |
+
+Neither tried to re-run the job; #495's report hands the maintainer the command.
+Neither head moved during its audit, so the new route has been taken by the guard and
+by the replay above, and by no model yet.
+
+One new hand-back, for a later version. `setup-uv` installs uv from a table inside the
+action, and that repo asks for the newest entry, so #494 also moves its CI from uv
+0.13.9 to 0.13.12, off a low-severity uv advisory (GHSA-vjvj-3m3f-fgmm). The run audited
+uv unprompted: `actions.md` does not ask about the tool an action installs. Both runs
+also looked up by hand the run ID the template wants, which #197 already lists.
 
 ## [0.62.0] — 2026-12-17
 
