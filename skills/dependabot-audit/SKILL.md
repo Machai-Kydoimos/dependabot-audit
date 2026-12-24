@@ -155,7 +155,7 @@ defines:
 #   BRANCH_POINT=<ok|rewritten|suspect|underivable>
 #   MAY_EXECUTE=<yes|no>   whether Phases 4 and 5 are authorised
 #   HUMAN_COMMITS=<shas>   non-bot commits on the branch — a finding, not a gate
-#   ECOSYSTEM=<uv.lock|github-actions|unsupported|unknown|underivable>
+#   ECOSYSTEM=<uv.lock|github-actions|pre-commit|unsupported|unknown|underivable>
 #   SCOPE_GATE=<clean|beyond|underivable>   Phase 1's gate, already decided
 ```
 
@@ -695,8 +695,8 @@ is indistinguishable from an unprotected branch, while `rules/branches/<b>` read
 at any tier and reports **rulesets only**, so classic protection returns `[]` and
 manufactures a false "nothing enforced". Both measured, in `CONTRIBUTING.md`.
 
-Recalled project memory may already name landmines for this repo (Phase 8 writes
-them). Treat those as leads to check, not as facts — verify before repeating.
+Recalled project memory may already name landmines for this repo (Phase 8 hands
+them back). Treat those as leads to check, not as facts — verify before repeating.
 
 ## Phase 1 — Scope and provenance
 
@@ -1089,13 +1089,10 @@ report.
 
 **Say what the row actually covered.** A green reproduction is true of *one*
 configuration and reads as true of every one, so name which install ran, which
-interpreter produced it, which dependency groups it covered, and anything
-verified but not installed. "Frozen install passed under `--no-build
---no-install-project` on CPython 3.14, `dev` group included; the 3.11 fork of
-`rpds-py` was verified but not installed" is a stronger row than "frozen install
-passed", because it is one a reader can falsify. A bump into a group the sync
-does not install is absent from the environment with nothing to show for it —
-the reference has the measurement and the reconciliation that catches it.
+interpreter produced it, which dependency groups it covered, and which forks were
+only verified or not checked at all. A bump into a group the sync does not install
+is absent from the environment with nothing to show for it. The reference has the
+measurement, the reconciliation that catches it, and a worked example of the row.
 `.venv/bin/python -V` in the synced worktree is where the interpreter comes
 from — not the auditor's own `python3`, and not `uv run`, which syncs before it
 answers and so runs the build backend — and `resolution-markers` is why the two

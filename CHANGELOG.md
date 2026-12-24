@@ -11,6 +11,26 @@ patch.
 
 ## [Unreleased]
 
+## [0.63.0] — 2026-12-24
+
+### Four passages that later releases left behind (#216)
+
+- **A sample row claimed a check that never ran.** Phase 5 offered *"the 3.11 fork of
+  `rpds-py` was verified but not installed"* as the row to write. 0.32.0 corrected that
+  sentence in `uv-lock.md`, after a real audit had copied it about a fork nothing had
+  looked at, and missed this copy. Its guard passed anyway: it looked for the phrase
+  in text that keeps line breaks, and one fell inside it. The sample is gone, the
+  reference's is the only one, and `SKILL.md` and the template both ask for the forks
+  that were not checked at all.
+- **Phase 8 does not write memory files.** Phase 0 said it did; since 0.1.9 it hands
+  the text back.
+- **`pre-commit` was missing from the comment listing `ECOSYSTEM`'s values.**
+  `discover.py` has returned it since 0.38.0. A guard now holds that comment, the
+  outputs table and the script's own returns to one list.
+- **An audit the scope gate stopped leaves only the `pr-<N>` branch.** The template said
+  it had *"exactly the same litter as one that ran to the end"*, which stopped being
+  true when 0.38.0 made the worktrees conditional.
+
 ## [0.62.0] — 2026-12-17
 
 This version puts every Hold row of Phase 7's table above every row that follows
@@ -7918,7 +7938,8 @@ gives the read-only subset a name.
 - Repo specifics are derived every run and never cached; only non-derivable
   landmines are persisted, via the Phase 8 learning loop.
 
-[Unreleased]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.62.0...HEAD
+[Unreleased]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.63.0...HEAD
+[0.63.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.62.0...v0.63.0
 [0.62.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.61.0...v0.62.0
 [0.61.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.60.0...v0.61.0
 [0.60.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.59.0...v0.60.0

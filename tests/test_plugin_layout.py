@@ -327,7 +327,10 @@ class TestTheCorpusIsFrozen(unittest.TestCase):
     # v0.62.0, 2026-12-17 — Phase 7's table ordered by verdict (#207): the rows moved
     # and two became reporting rows at no cost, and the two sentences that read as
     # covering a failed gate came out, paying for the fix-above sentence's exception.
-    BUDGET: ClassVar[dict[str, int]] = {"SKILL.md": 117_859, "references": 124_651}
+    # v0.63.0, 2026-12-24 — five passages that later releases had left behind (#216):
+    # the sample row's second copy came out of Phase 5, and paid for naming a job that
+    # never ran in Phase 6's label table. Both numbers are the 0.63.0 corpus.
+    BUDGET: ClassVar[dict[str, int]] = {"SKILL.md": 117_758, "references": 124_559}
 
     def test_the_skill_does_not_grow(self) -> None:
         size = (SKILLS / "SKILL.md").stat().st_size

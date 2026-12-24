@@ -45,7 +45,7 @@ unfalsifiable, which is the thing this whole report shape exists against.
 | **Security** | Changelog `Security` sections and destructive-fix bugs across the gap — including their absence. For each, **whether this repo exercises the affected path**, with the config line that settles it: Phase 7's verdict turns on that, not on the cooldown. | this run *or* reused — release notes immutable |
 | **Vulnerabilities** | OSV result and the ecosystem auditor's, over N packages. | this run |
 | **Behavior change** | Added rules / changed defaults, whether config is opt-in or opt-out, and what running the tool actually showed. | this run *or* reused — head `<sha>` unchanged |
-| **Local reproduction** | Frozen install *in the form that ran*, the interpreter it ran under, any fork verified but not installed, each repo gate with its exit code, test count. | this run *or* reused — head `<sha>` unchanged, worktree verified |
+| **Local reproduction** | Frozen install *in the form that ran*, the interpreter it ran under, which forks were only verified or not checked, each repo gate with its exit code, test count. | this run *or* reused — head `<sha>` unchanged, worktree verified |
 | **CI** | Run ID and conclusion against the full head SHA; required contexts; job count. Every red check labelled **attributable**, **pre-existing**, or **underivable** against the base. | this run |
 
 An unmarked table asserts that everything in it was observed this run. If that is
@@ -119,11 +119,10 @@ verdict is robust and why.
 For a follow-up: a separate branch, never a push onto the bot's branch.
 
 **Say what was left behind, on every path.** Phase 0 registers a `pr-<N>` branch
-in the user's repo, plus two worktrees on any bump that consumes them — and it
-does so before the audit knows whether it will reach Phase 5, so an audit that
-stopped at Phase 1's gate has exactly the same litter as one that ran to the end.
-Phase 7 removes them. If they were kept deliberately, name them here with their
-cleanup commands; never leave one registered in the user's repo unannounced.
+in the user's repo, plus two worktrees where Phase 4 or Phase 5 will run, so an
+audit that the scope gate stopped has left only the branch. Phase 7 removes them.
+If they were kept deliberately, name them here with their cleanup commands; never
+leave one registered in the user's repo unannounced.
 
 **What this run issued.** Two lines, copied rather than composed:
 

@@ -1114,7 +1114,7 @@ class TestPhase5SaysWhatItActuallyExercised(SkillHarness):
         touched — asserts a check that never ran. It was the example row, and a
         real #365 report reproduced it almost verbatim.
         """
-        phase5 = self.material(5)
+        phase5 = self.flat(5)
         self.assertNotIn(
             "fork of `rpds-py` was verified",
             phase5,
@@ -7365,3 +7365,38 @@ class TestABotsOwnRebaseIsNotSaidToSkipCI(SkillHarness):
         flat = self.flat(6)
         self.assertNotIn("does not re-trigger ci", flat)
         self.assertNotIn("push-recursion", flat)
+
+
+class TestTheHandoffListAgreesWithTheOutputsTable(SkillHarness):
+    """#216. Phase 0 names each output's values twice: in the comment saying what
+    `phase0.env` defines, and in the outputs table. `discover.py` has returned
+    `pre-commit` since 0.38.0, and the comment never listed it."""
+
+    def _listed(self) -> dict[str, set[str]]:
+        comment = re.findall(r"^#   ([A-Z_]+)=<([\w.|-]+)>", dict(self.phases)[0], re.M)
+        return {name: set(values.split("|")) for name, values in comment if "|" in values}
+
+    def test_both_name_the_same_values(self) -> None:
+        listed = self._listed()
+        self.assertGreaterEqual(len(listed), 4, f"the comment's shape moved: {sorted(listed)}")
+        rows = dict(self.phases)[0].splitlines()
+        for name, values in listed.items():
+            with self.subTest(output=name):
+                row = next((r for r in rows if r.startswith(f"| `${name}` |")), "")
+                self.assertTrue(row, f"${name} has no row in the outputs table")
+                cell = row.split("|")[2].split(" — ")[0]
+                self.assertEqual(values, set(re.findall(r"`([^`]+)`", cell)))
+
+    def test_the_ecosystems_are_the_ones_the_script_returns(self) -> None:
+        source = (PLUGIN / "scripts" / "discover.py").read_text(encoding="utf-8")
+        returned = {
+            node.value.elts[0].value
+            for func in ast.walk(ast.parse(source))
+            if isinstance(func, ast.FunctionDef) and func.name == "_ecosystem"
+            for node in ast.walk(func)
+            if isinstance(node, ast.Return)
+            and isinstance(node.value, ast.Tuple)
+            and isinstance(node.value.elts[0], ast.Constant)
+        }
+        self.assertIn("uv.lock", returned, "`_ecosystem` no longer returns (name, why)")
+        self.assertEqual(self._listed()["ECOSYSTEM"], returned | {"underivable"})
