@@ -624,7 +624,7 @@ class TestBehindIsNotAClearMerge(CiStateHarness):
         flat = " ".join(out.split())
         self.assertIn("Updating the branch MOVES THE HEAD", flat)
         self.assertIn("every row of this audit describes the commit before it", flat)
-        self.assertIn("re-run from Phase 1 against the new head", flat)
+        self.assertIn("run cleanup.py, then the audit again from Phase 0", flat)
         self.assertIn("sibling", flat, "the ordinary cause is landing another bot PR")
 
     def test_zero_required_and_behind_is_not_nothing_enforced(self):
@@ -1018,6 +1018,11 @@ class TestTheRollupBelongsToTheCommitUnderAudit(CiStateHarness):
         fake, _ = self._fake_gh([page([check_run("test", "SUCCESS", required=True)], oid="z" * 40)])
         _, out, _ = self._run(fake)
         self.assertIn("DIFFERENT COMMIT", out)
+        self.assertIn(
+            "run cleanup.py, then the audit again from Phase 0",
+            " ".join(out.split()),
+            "the row that finds the head moved has to say what to do about it (#216)",
+        )
 
 
 class TestFailureIsNotAFinding(CiStateHarness):

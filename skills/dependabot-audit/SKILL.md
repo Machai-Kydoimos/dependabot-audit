@@ -200,7 +200,7 @@ FETCHED=$(git rev-parse "pr-<N>") || { echo "pr-<N> did not resolve after the fe
 [ "$FETCHED" = "$HEAD_SHA" ] || {
   echo "the head moved: discover.py pinned $HEAD_SHA, the fetch resolved $FETCHED" >&2
   [ -n "$HELD" ] && echo "and pr-<N> was reused from $HELD, not fetched — re-running Phase 0 refuses again until cleanup.py removes it" >&2
-  echo "re-run Phase 0 from the start — the pin, the base and the scope move together" >&2
+  echo "run cleanup.py, then re-run Phase 0 from the start — the pin, the base and the scope move together" >&2
   exit 1; }
 
 git worktree add "$SCRATCH/pr-<N>" "pr-<N>"
@@ -1425,7 +1425,8 @@ REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner); SCRATCH="${SCRATC
 test "$(gh pr view <N> --json headRefOid --jq .headRefOid)" = "$HEAD_SHA"
 ```
 
-If it moved, say so and re-run from Phase 1. Do not reconcile the two by hand.
+If it moved, say so, run `cleanup.py`, then re-run Phase 0 whole. Do not reconcile
+the two by hand.
 
 **The head is not the only thing that moves, and the other one is your own
 doing.** This guard is written for a bot rebasing mid-audit, and it passes

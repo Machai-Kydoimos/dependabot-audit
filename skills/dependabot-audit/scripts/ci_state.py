@@ -603,7 +603,8 @@ def render(report: dict[str, Any]) -> None:
     print(f"commit: {report['head_oid'] or '(unknown)'}")
     if report["expected_head"] and report["head_oid"] != report["expected_head"]:
         print(f"  !! ROLLUP IS FOR A DIFFERENT COMMIT than --head-sha {report['expected_head']}")
-        print("     The PR moved. Every row above this phase describes the old one.\n")
+        print("     The PR moved. Every row above this phase describes the old one, so")
+        print("     run cleanup.py, then the audit again from Phase 0.\n")
 
     print(
         f"  rollup {report['rollup_state'] or '(none reported)'}"
@@ -638,8 +639,8 @@ def render(report: dict[str, Any]) -> None:
         print("  !! mergeStateStatus is BEHIND: the head is out of date and this base")
         print("     REQUIRES it to be current, so GitHub will refuse the merge. That is")
         print("     enforcement, not the absence of it. Updating the branch MOVES THE")
-        print("     HEAD — every row of this audit describes the commit before it, and")
-        print("     the audit has to be re-run from Phase 1 against the new head.")
+        print("     HEAD — every row of this audit describes the commit before it, so")
+        print("     run cleanup.py, then the audit again from Phase 0.")
         print("     Landing a sibling bot PR is the ordinary cause.")
 
     drift = report["base_drift"]

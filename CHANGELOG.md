@@ -13,6 +13,39 @@ patch.
 
 ## [0.63.0] — 2026-12-24
 
+An audit whose PR moved underneath it could not finish as instructed. Phase 7 re-checks
+the head before the report and said to *"re-run from Phase 1"*, but Phase 1 sources the
+old pin back out of `phase0.env` and nothing after Phase 0 fetches the PR again, so the
+second pass audited the superseded commit and failed the same check. That is the
+ordinary case on `fpga-board-sim`: six of its last ten merged bot PRs had their head
+move before they merged, five of them by an *Update branch* within a minute of another
+PR landing. A prompt audit found it, with four more passages that a later release had
+left behind (#216).
+
+### A moved head goes back through `cleanup.py` to Phase 0 (#216)
+
+`SKILL.md` has said *"Re-run Phase 0 whole, never just the pin"* since 0.39.0, in Phase
+0. Phase 7 went on saying Phase 1, and `ci_state.py`'s `BEHIND` row, written a version
+later, repeated it. Phase 0 alone is not always enough either, because `pr-<N>` holds
+the old head:
+
+| What holds `pr-<N>` | How the head moved | Phase 0 alone | `cleanup.py`, then Phase 0 |
+|---|---|---|---|
+| a worktree (a `uv.lock` bump) | either way | refuses | completes |
+| the branch only (an actions bump) | a rebase | refuses: not a fast-forward | completes |
+| the branch only (an actions bump) | *Update branch* | completes: a merge is a fast-forward | completes |
+
+So there is one instruction for every case, and four places give it: Phase 7,
+`ci_state.py`'s `BEHIND` row, its row for a rollup of a different commit, which found
+the move and named no remedy, and Phase 0's own refusal, which named `cleanup.py` only
+where a worktree held the branch.
+
+`TestAMovedHeadRestartsFromPhase0` runs the route instead of reading it: the shipped
+blocks, real git, and a `gh` that answers from the fixture's origin, for both
+ecosystems. It also scans the skill, the references and every string in the scripts
+for a re-run that starts after Phase 0, because `ci_state.py`'s copy sat where a scan
+of the prose could not see it.
+
 ### Four passages that later releases left behind (#216)
 
 - **A sample row claimed a check that never ran.** Phase 5 offered *"the 3.11 fork of
