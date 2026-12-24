@@ -22,6 +22,12 @@ move before they merged, five of them by an *Update branch* within a minute of a
 PR landing. A prompt audit found it, with four more passages that a later release had
 left behind (#216).
 
+This version also stops `ci_state.py` blaming a bump for a job that never ran, found
+on that repo's two open bot PRs while ranking the backlog.
+
+`SKILL.md` goes from 117,859 to 117,758 bytes, and the references from 124,651 to
+124,559.
+
 ### A moved head goes back through `cleanup.py` to Phase 0 (#216)
 
 `SKILL.md` has said *"Re-run Phase 0 whole, never just the pin"* since 0.39.0, in Phase
@@ -45,6 +51,42 @@ blocks, real git, and a `gh` that answers from the fixture's origin, for both
 ecosystems. It also scans the skill, the references and every string in the scripts
 for a re-run that starts after Phase 0, because `ci_state.py`'s copy sat where a scan
 of the prose could not see it.
+
+### A job that never ran is not evidence about the bump
+
+On 2026-12-21 `fpga-board-sim` #494 and #495 each carried one red check, a macOS job:
+*"The job was not acquired by Runner of type hosted even after multiple attempts"*.
+It was green at the parent, so `ci_state.py` printed `ATTRIBUTABLE` and sent the
+reader to the failing step's log at both commits. There was no step, and GitHub has no
+log for either job. Three of that repo's last five bot PRs carried one. No verdict
+moved, because macOS is not a required check there; on a required one, Phase 7's table
+Holds on that label.
+
+`CANCELLED` does not say which kind it is. #424 has six jobs that read `CANCELLED`
+because they ran into their `timeout-minutes`, which a bump can cause:
+
+| | #494, never ran | #424, timed out |
+|---|---|---|
+| `conclusion` | `cancelled` | `cancelled` |
+| `steps` | `[]` | `[]` |
+| `runner_id` | `0` | `1000013143` |
+
+`runner_id` is the field that differs, and it has two empty forms: `0` on
+`fpga-board-sim`, `null` on `astral-sh/ruff` and `python/mypy`. Of 76 red jobs read
+across five repos, nine were empty, all of them `cancelled`. The 15 from
+`fpga-board-sim` in April that did run still have their id, so eight months do not
+blank it. A payload without the key, or a read that fails, leaves the label as the
+comparison made it.
+
+**It counts at both ends.** At the comparison commit a job that never ran read
+`PRE-EXISTING`, which says the bump must not be Held for the failure, and nothing
+there had looked at the tree. That is the unsafe direction. It was not seen to mislabel
+a row, but five of the 21 bot PRs read had branched from a commit carrying one.
+
+Both ends are `underivable` now, which already has its verdict rows, and the PR's own
+says to re-run the job. A required check still exits 1: it is not evidence about the
+bump, and it is what stops the merge. `integration/test_live_job_records.py` holds the
+three facts about GitHub this rests on.
 
 ### Four passages that later releases left behind (#216)
 

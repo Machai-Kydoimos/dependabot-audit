@@ -1243,7 +1243,7 @@ row in three states, never two:
 |---|---|---|
 | the same check is green | **attributable** | the bump is *implicated*, not convicted. Read the interval the comparison spans, and the failing step's log at **both commits**, before this row carries a Hold |
 | the same check is red | **pre-existing** | the tree the bump landed on was already red. A real finding, a *different* one, and it must not produce a Hold on this bump |
-| **no run at the base**, or no check by that name | **underivable**, per Phase 0 | say so rather than defaulting to attributable |
+| **no run at the base**, no check by that name, or a job on either side that no runner picked up | **underivable**, per Phase 0 | say so rather than defaulting to attributable |
 
 **The three labels are not equally strong evidence, and the interval is why.**
 `pre-existing` survives any gap between the two commits: if the check was already

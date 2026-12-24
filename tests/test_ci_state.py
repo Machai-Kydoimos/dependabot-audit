@@ -45,10 +45,26 @@ BASE_TIP = "t" * 40
 STARTED = "2026-08-01T01:00:00Z"
 
 
+def job_url(job: str) -> str:
+    """An Actions check run's details URL, which is where its job id is."""
+    return f"https://github.com/o/r/actions/runs/1/job/{job}"
+
+
 def check_run(
-    name: str, conclusion: str | None, *, required: bool = False, started: str | None = STARTED
+    name: str,
+    conclusion: str | None,
+    *,
+    required: bool = False,
+    started: str | None = STARTED,
+    url: str | None = None,
 ) -> dict[str, Any]:
-    return {"name": name, "conclusion": conclusion, "isRequired": required, "startedAt": started}
+    return {
+        "name": name,
+        "conclusion": conclusion,
+        "isRequired": required,
+        "startedAt": started,
+        "detailsUrl": url,
+    }
 
 
 def status_context(
@@ -126,21 +142,27 @@ class CiStateHarness(unittest.TestCase):
     def _fake_gh(
         self,
         pages: list[dict[str, Any]],
-        runs: dict[str, list[tuple[str, str]]] | None = None,
-        statuses: dict[str, list[tuple[str, str]]] | None = None,
+        runs: dict[str, list[tuple[str, ...]]] | None = None,
+        statuses: dict[str, list[tuple[str, ...]]] | None = None,
         dates: dict[str, str] | None = None,
         date_fails: bool = False,
         shaped: bool = True,
+        jobs: dict[str, dict[str, Any]] | None = None,
     ) -> tuple[Any, list[str]]:
         """A `_gh` that dispatches on the call shape, plus the call log.
 
         `dates` serves the commit-timestamp read behind the attribution
         interval; `date_fails` makes that one call exit 2 the way a real `gh`
         failure does, which must weaken the row rather than end the phase.
+
+        A `runs` row is `(name, result)`, or `(name, result, job)` where the test
+        is about the job behind it. `jobs` serves those records, and a job that is
+        not in it answers 404, as a third-party check's or an aged-out one's does.
         """
         runs = runs or {}
         statuses = statuses or {}
         dates = dates or {}
+        jobs = jobs or {}
         calls: list[str] = []
         remaining: list[dict[str, Any]] = []
 
@@ -161,8 +183,19 @@ class CiStateHarness(unittest.TestCase):
                     # projection reports whether the key was in the payload, so a
                     # null result and an absent key stop being the same row.
                     return "\n".join(
-                        json.dumps({"name": n, "result": c, "shaped": shaped}) for n, c in rows
+                        json.dumps(
+                            {
+                                "name": n,
+                                "result": c,
+                                "shaped": shaped,
+                                "url": job_url(job[0]) if job else None,
+                            }
+                        )
+                        for n, c, *job in rows
                     )
+            if "/actions/jobs/" in joined:
+                record = jobs.get(joined.split("/actions/jobs/")[1].split()[0])
+                return json.dumps(record) if record else fail("`gh api` failed: HTTP 404")
             for sha, rows in statuses.items():
                 if f"/commits/{sha}/status" in joined:
                     return "\n".join(
@@ -385,6 +418,137 @@ class TestARedCheckIsAttributedBeforeItCarriesAVerdict(CiStateHarness):
         report = self._json(fake)
         self.assertEqual(report["red"][0]["kind"], "StatusContext")
         self.assertEqual(report["red"][0]["attribution"]["label"], "pre-existing")
+
+
+class TestAJobNoRunnerPickedUpIsNotEvidence(CiStateHarness):
+    """A job that never ran is filed `CANCELLED`, and so is one that timed out.
+
+    On 2026-12-21 both open bot PRs on `fpga-board-sim`, #494 and #495, carried a
+    macOS job that GitHub gave up on: *"not acquired by Runner of type hosted even
+    after multiple attempts"*. The same job was green at the parent, so the row read
+    ATTRIBUTABLE and sent the reader to the failing step's log at both commits. There
+    was no step and no log. On a required check, Phase 7's table Holds on that label.
+
+    #424 is the control: six jobs there read `CANCELLED` because they ran into their
+    `timeout-minutes`, which a bump can cause.
+    """
+
+    # The jobs' own records, cut to the fields that could tell the two apart.
+    # `steps` cannot: it is empty on all three.
+    NEVER: ClassVar[dict[str, dict[str, Any]]] = {
+        "0, fpga-board-sim #494": {
+            "id": 156795402219, "conclusion": "cancelled",
+            "runner_id": 0, "runner_name": "", "steps": [],
+        },
+        "null, astral-sh/ruff": {
+            "id": 159575701883, "conclusion": "cancelled",
+            "runner_id": None, "runner_name": None, "steps": [],
+        },
+    }  # fmt: skip
+    TIMED_OUT: ClassVar[dict[str, Any]] = {
+        "id": 101754600524, "conclusion": "cancelled",
+        "runner_id": 1000013143, "runner_name": "GitHub Actions 1000013143", "steps": [],
+    }  # fmt: skip
+
+    def _cancelled(self, record: dict[str, Any] | None, **kw: Any) -> tuple[Any, list[str]]:
+        """A red check on the PR whose job is `record`, green at the parent."""
+        return self._fake_gh(
+            [page([check_run("macos", "CANCELLED", required=True, url=job_url("9"))])],
+            runs=kw.pop("runs", {PARENT: [("macos", "success")]}),
+            jobs={"9": record} if record else {},
+            **kw,
+        )
+
+    def _label(self, fake: Any, argv: list[str] | None = None) -> str:
+        label: str = self._json(fake, argv)["red"][0]["attribution"]["label"]
+        return label
+
+    def test_a_job_that_never_ran_is_not_blamed_on_the_bump(self):
+        """Both shapes, because the PRs it was found on carry only the first: `0` on
+        `fpga-board-sim`, `null` on `astral-sh/ruff` and `python/mypy`."""
+        for shape, record in self.NEVER.items():
+            with self.subTest(shape=shape):
+                fake, _ = self._cancelled(record)
+                self.assertEqual(self._label(fake), "underivable")
+                _, out, _ = self._run(fake)
+                self.assertNotIn("ATTRIBUTABLE", out)
+
+    def test_the_row_says_what_to_do_instead_of_reading_a_log(self):
+        fake, _ = self._cancelled(self.NEVER["0, fpga-board-sim #494"])
+        _, out, _ = self._run(fake)
+        flat = " ".join(out.split())
+        self.assertIn("no runner ever picked this job up", flat)
+        self.assertIn("Re-run the job", flat)
+        self.assertNotIn("Read the failing step's log", flat, "there is no log to read")
+
+    def test_it_is_still_a_finding_where_the_check_is_required(self):
+        """Not evidence about the bump, and still what stops the merge."""
+        fake, _ = self._cancelled(self.NEVER["0, fpga-board-sim #494"])
+        code, out, _ = self._run(fake)
+        self.assertEqual(code, 1)
+        self.assertIn("1 required check(s) failing", out)
+
+    def test_a_timeout_stays_attributable(self):
+        """The control. Same result, same empty `steps`, and it did run."""
+        fake, _ = self._cancelled(self.TIMED_OUT)
+        self.assertEqual(self._label(fake), "attributable")
+
+    def test_an_unread_job_leaves_the_label_alone(self):
+        """Neither a failed read nor a payload without the key says "no runner"."""
+        keyless = {k: v for k, v in self.TIMED_OUT.items() if k != "runner_id"}
+        for why, record in {"404": None, "no runner_id key": keyless}.items():
+            with self.subTest(why=why):
+                fake, _ = self._cancelled(record)
+                self.assertEqual(self._label(fake), "attributable")
+                code, _, _ = self._run(fake)
+                self.assertEqual(code, 1, "a job that could not be read is not exit 2")
+
+    def _red_at_the_base_too(self, sha: str, record: dict[str, Any]) -> Any:
+        """The PR's own job ran and failed; the comparison commit's is `record`."""
+        fake, _ = self._fake_gh(
+            [page([check_run("macos", "FAILURE", required=True, url=job_url("9"))])],
+            runs={sha: [("macos", "cancelled", "8")]},
+            jobs={"9": {**self.TIMED_OUT, "conclusion": "failure"}, "8": record},
+        )
+        return fake
+
+    def test_a_base_job_that_never_ran_does_not_excuse_the_bump(self):
+        """The other direction, and the unsafe one: PRE-EXISTING says the bump must
+        not be Held for this. Five of `fpga-board-sim`'s last 21 bot PRs branched
+        from a commit with a red job no runner had picked up."""
+        for sha, argv in ((PARENT, ["--parent", PARENT]), (BASE, ["--base-sha", BASE])):
+            for shape, record in self.NEVER.items():
+                with self.subTest(at=sha[0], shape=shape):
+                    fake = self._red_at_the_base_too(sha, record)
+                    self.assertEqual(self._label(fake, argv), "underivable")
+                    _, out, _ = self._run(fake, argv)
+                    self.assertNotIn("PRE-EXISTING", out)
+                    self.assertIn("no runner picked that job up", " ".join(out.split()))
+
+    def test_a_base_job_that_ran_still_does(self):
+        """The control: red at the parent, on a runner, is what pre-existing means."""
+        fake = self._red_at_the_base_too(PARENT, self.TIMED_OUT)
+        self.assertEqual(self._label(fake), "pre-existing")
+
+    def test_only_a_job_is_asked_about(self):
+        """CodeQL's check run is not an Actions job, so its URL names none."""
+        url = "https://github.com/o/r/runs/156795323490"
+        fake, calls = self._fake_gh(
+            [page([check_run("CodeQL", "FAILURE", url=url)])],
+            runs={PARENT: [("CodeQL", "success")]},
+        )
+        _, out, _ = self._run(fake)
+        self.assertIn("ATTRIBUTABLE", out)
+        self.assertFalse([c for c in calls if "/actions/jobs/" in c])
+
+    def test_both_reads_ask_for_the_url_the_job_id_comes_from(self):
+        """The fakes supply it whatever the query says, so the query is pinned."""
+        self.assertIn("detailsUrl", ci_state.ROLLUP_QUERY)
+        fake, calls = self._cancelled(self.TIMED_OUT)
+        self._run(fake)
+        reads = [c for c in calls if "/check-runs" in c]
+        self.assertTrue(reads)
+        self.assertTrue(all("url: .details_url" in c for c in reads), reads)
 
 
 class TestAnAttributableRowSaysWhatItRestsOn(CiStateHarness):
