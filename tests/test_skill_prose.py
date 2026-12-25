@@ -2942,6 +2942,44 @@ def _every_block() -> list[tuple[str, int, str]]:
     return found
 
 
+def _run_changelog_loop(section: str, ranges: str) -> list[str]:
+    """What a reference's changelog loop passes on, over the ranges `currency.py` prints.
+
+    The block is run as written, with `gh` and changelog.py stubbed.
+    """
+    found = re.search(r"```bash\n((?:(?!```).)*?changelog\.py.*?)```", section, re.S)
+    assert found, "the changelog.py block is gone"
+    placeholder = "<currency.py's changelog.py ranges, adopted and gap>"
+    assert placeholder in found.group(1), "the loop no longer reads currency.py's ranges"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        (root / "bin").mkdir()
+        (root / "bin/gh").write_text("#!/bin/sh\necho o/r\n", encoding="utf-8")
+        (root / "bin/gh").chmod(0o755)
+        (root / "scripts").mkdir()
+        (root / "scripts/changelog.py").write_text(
+            # An empty argument is what argparse refuses, as `"$4"` would pass one.
+            "import sys\nsys.exit(2) if '' in sys.argv[1:] else "
+            "print('ARGS', ' '.join(sys.argv[3:]))\n",
+            encoding="utf-8",
+        )
+        scratch = root / "scratch"
+        scratch.mkdir()
+        (scratch / "phase0.env").write_text(f"SCRIPTS={root / 'scripts'}\n", encoding="utf-8")
+        done = subprocess.run(
+            ["bash", "-c", found.group(1).replace(placeholder, ranges)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={
+                **os.environ,
+                "PATH": f"{root / 'bin'}:{os.environ['PATH']}",
+                "SCRATCH": str(scratch),
+            },
+        )
+    return [ln.removeprefix("ARGS ") for ln in done.stdout.splitlines() if ln.startswith("ARGS")]
+
+
 class TestNoBlockReadsTheCheckoutYouAreIn(SkillHarness):
     """*Never audit the working tree* — Phase 0's rule, and six blocks broke it.
 
@@ -4872,42 +4910,18 @@ class TestARungThatAnsweredCanStillBeIncomplete(SkillHarness):
         follow-up's target only when it gets the flag. The block is run as written,
         with `gh` and changelog.py stubbed, over the ranges line currency.py printed
         for `fpga-board-sim` #443."""
-        found = re.search(r"```bash\n((?:(?!```).)*?changelog\.py.*?)```", self._section(), re.S)
-        self.assertIsNotNone(found, "the changelog.py block is gone")
-        block = found.group(1) if found else ""
-        placeholder = "<currency.py's changelog.py ranges, adopted and gap>"
-        self.assertIn(placeholder, block, "the loop no longer reads currency.py's ranges")
-        ranges = '"ruff 0.16.8 0.16.9" "rumdl 0.2.75 0.2.76" "rumdl 0.2.76 0.2.78 --gap"'
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            (root / "bin").mkdir()
-            (root / "bin/gh").write_text("#!/bin/sh\necho o/r\n", encoding="utf-8")
-            (root / "bin/gh").chmod(0o755)
-            (root / "scripts").mkdir()
-            (root / "scripts/changelog.py").write_text(
-                # An empty argument is what argparse refuses, as `"$4"` would pass one.
-                "import sys\nsys.exit(2) if '' in sys.argv[1:] else "
-                "print('ARGS', ' '.join(sys.argv[1:]))\n",
-                encoding="utf-8",
-            )
-            scratch = root / "scratch"
-            scratch.mkdir()
-            (scratch / "phase0.env").write_text(f"SCRIPTS={root / 'scripts'}\n", encoding="utf-8")
-            done = subprocess.run(
-                ["bash", "-c", block.replace(placeholder, ranges)],
-                capture_output=True,
-                text=True,
-                check=False,
-                env={
-                    **os.environ,
-                    "PATH": f"{root / 'bin'}:{os.environ['PATH']}",
-                    "SCRATCH": str(scratch),
-                },
-            )
-        calls = [ln for ln in done.stdout.splitlines() if ln.startswith("ARGS")]
-        self.assertEqual(len(calls), 3, done.stdout + done.stderr)
-        self.assertNotIn("--gap", calls[0] + calls[1])
-        self.assertTrue(calls[2].endswith("--to 0.2.78 --gap"), calls[2])
+        calls = _run_changelog_loop(
+            self._section(),
+            '"ruff 0.16.8 0.16.9" "rumdl 0.2.75 0.2.76" "rumdl 0.2.76 0.2.78 --gap"',
+        )
+        self.assertEqual(
+            calls,
+            [
+                "--package ruff --from 0.16.8 --to 0.16.9",
+                "--package rumdl --from 0.2.75 --to 0.2.76",
+                "--package rumdl --from 0.2.76 --to 0.2.78 --gap",
+            ],
+        )
 
     def test_the_write_mode_flag_is_documented_where_it_is_passed(self):
         self.assertIn("--write-mode", self.reachable(2))
@@ -6203,14 +6217,24 @@ class TestTheReferenceRunsAsWritten(SkillHarness):
             "is that the lockfile script applies",
         )
 
-    def test_phase_2_supplies_the_registry_query_it_asks_for(self):
-        """The cooldown is a subtraction against `$CREATED_AT`, so a currency
-        read with no publish time cannot reach the row it feeds."""
-        self.assertRegex(
-            self.flat(2),
-            r"pypi\.org/pypi/",
-            "Phase 2 tells the run to take the requirement to the registry and "
-            "gives it no way to do that, so the publish time is improvised",
+    def test_phase_2_leaves_both_dates_to_the_script(self) -> None:
+        """#195. The query it supplied printed PyPI's date for the tool, by the first
+        file listed: neither the tag the bot waits on nor the file it reads. The tag
+        list it named beside that carries no date at all."""
+        section = next(sec for name, sec in self._handoffs(2) if name == "pre-commit.md")
+        self.assertIn("`currency.py`, in `SKILL.md` § Phase 2, answers both", section)
+        self.assertNotRegex(section, r"pypi\.org/pypi|repos/<o>/<n>/tags|upload_time")
+
+    def test_the_changelog_loop_reads_a_package_and_a_repository(self) -> None:
+        """`currency.py` names a hook repository that is its own tool by owner/name, and
+        `--package` would ask PyPI for it."""
+        section = next(sec for name, sec in self._handoffs(2) if name == "pre-commit.md")
+        self.assertEqual(
+            _run_changelog_loop(section, '"ruff 0.16.9 0.17.6" "PyCQA/isort 5.10.1 5.11.0 --gap"'),
+            [
+                "--package ruff --from 0.16.9 --to 0.17.6",
+                "--repo-slug PyCQA/isort --from 5.10.1 --to 5.11.0 --gap",
+            ],
         )
 
     def test_phase_3_supplies_a_runnable_advisory_query(self):

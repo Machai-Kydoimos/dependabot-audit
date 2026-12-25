@@ -23,6 +23,10 @@ any way a changelog reports, and no per-package view of `ruff` could have surfac
 it -- the defect lived entirely in the wrapper. That bump went red in CI on this
 repo, and the cause was one word in a list.
 
+`pins` and `installs` answer the first two for `currency.py`, over the audited
+repository's own config: which hook repositories it pins, and the one PyPI package
+each installs (#195).
+
 Not a lockfile procedure with the names changed. There is no artifact hash here
 and this script does not pretend otherwise: `pin` reports immutability, never
 integrity. Phase 1's boundary language applies to the difference, and
@@ -48,7 +52,7 @@ import re
 import subprocess
 import sys
 import tomllib
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 
 TIMEOUT = 60
 
@@ -73,7 +77,26 @@ def _pyproject(text: str) -> list[str]:
 # error message. A mutation run is what showed that, by passing.
 PACKAGING: tuple[tuple[str, Any], ...] = ()
 
+# What `gh` prints for a file or a ref that is not there. Any other failure is one.
+MISSING = re.compile(r'"Not Found"|"status":\s*"404"')
+
 HOOKS_FILE = ".pre-commit-hooks.yaml"
+CONFIG_FILE = ".pre-commit-config.yaml"
+
+# `repo:` values that name no repository, so there is no `rev:` to read beside them.
+NOT_REMOTE = frozenset({"local", "meta", "builtin"})
+
+# One `repo:` or `rev:` value and the comment after it. An anchor, an alias, a tag or a
+# flow collection does not match, and neither does a value left for the next line.
+PINNED = re.compile(
+    r"""^(?:"(?P<double>[^"]+)"|'(?P<single>[^']+)'|(?P<plain>[^\s"'&*!|>{}\[\]%@`#]\S*))"""
+    r"""(?:\s+#\s*(?:frozen:\s*)?(?P<comment>\S*).*)?$"""
+)
+
+# What a PyPI name and version may hold. Both come out of somebody else's file, and
+# they reach a URL, `uvx`, and a command line the output prints.
+PACKAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+VERSION = re.compile(r"^[0-9][0-9A-Za-z.+!-]*$")
 
 # Fields that change **what runs**. Everything else is presentation.
 #
@@ -89,8 +112,29 @@ BEHAVIOURAL = frozenset({
 COSMETIC = frozenset({"id", "name", "description", "alias", "minimum_pre_commit_version"})
 
 
+class Pin(NamedTuple):
+    """One remote repository a `.pre-commit-config.yaml` pins."""
+
+    repo: str
+    rev: str
+    version: str  # what the pin claims: the comment beside a SHA, else the rev itself
+
+
+class Installs(NamedTuple):
+    """The one PyPI package a hook repository installs at a rev, or `why` there is none."""
+
+    name: str = ""
+    version: str = ""
+    why: str = ""
+    elsewhere: bool = False  # it pins a tool this plugin cannot read, so not its own
+
+
+class Unread(Exception):
+    """A file did not come back, which is not the same as its not being there."""
+
+
 class Unparsed(Exception):
-    """The hooks file used YAML this parser does not cover.
+    """A file used YAML this parser does not cover.
 
     Raised rather than guessed. A parser that skips what it does not recognise
     reports "no fields changed" about a file it did not read, which is the
@@ -134,11 +178,16 @@ def read_at(repo: str, path: str, rev: str) -> str | None:
     a file over the contents endpoint's inline limit returns *no* `content` at
     all, and a decoder handed the empty string produces the empty file rather
     than an error.
+
+    Only a 404 is "not there". Until 0.64.0 every failure was, so a rate limit on the
+    hooks file at both revs ended in `RESULT: CLEAN` at exit 0.
     """
     code, out = _gh([
         "api", f"repos/{repo}/contents/{path}?ref={rev}",
         "-H", "Accept: application/vnd.github.raw",
     ])  # fmt: skip
+    if code and not MISSING.search(out):
+        raise Unread(f"{path} of {repo} at {rev} did not come back")
     return None if code else out
 
 
@@ -207,6 +256,40 @@ def requirement(
     }  # fmt: skip
 
 
+def installs(repo: str, rev: str) -> Installs:
+    """The one PyPI package this hook repository installs at `rev`.
+
+    `requirement` reports what the packaging says. This is the half a script can act
+    on: a name and an exact version, on the registry they belong to, or the reason
+    there is no such pair. A hook repository that is its own tool, as `isort` and
+    `codespell` are, pins nothing, and its tags are the versions to read.
+    """
+    text = read_at(repo, HOOKS_FILE, rev)
+    try:
+        hooks = parse_hooks(text) if text else None
+    except Unparsed:
+        hooks = None
+    found = requirement(repo, rev, hooks)
+    exact = [s for s in found["specs"] if s["version"]]
+    if not exact:
+        return Installs(why=found["why"])
+    if found["source"].startswith(HOOKS_FILE):
+        # `additional_dependencies` belong to the hook's own language, and `prettier`
+        # is a name on npm and on PyPI.
+        languages = {hook.get("language", "") for hook in (hooks or {}).values()}
+        if languages != {"python"}:
+            named = ", ".join(sorted(x for x in languages if x)) or "no language"
+            why = f"{found['why']}, for {named} hooks, so it is not on PyPI"
+            return Installs(why=why, elsewhere=True)
+    name, version = exact[0]["name"], exact[0]["version"]
+    if len(exact) > 1:
+        return Installs(why=f"{found['why']}, which is more than one package")
+    if not PACKAGE.match(name) or not VERSION.match(version):
+        why = f"{found['source']} pins {name!r} at {version!r}, not a PyPI version"
+        return Installs(why=why, elsewhere=True)
+    return Installs(name, version)
+
+
 def _install_requires(source: str) -> list[str] | None:
     """`install_requires=[...]` out of a `setup.py`, by AST and not by regex.
 
@@ -267,6 +350,71 @@ def _specs(source: str, raw: list[str]) -> dict[str, Any]:
             "installed is not decided by this rev"
         ),
     }
+
+
+def pins(text: str) -> list[Pin]:
+    """Every remote hook repository a `.pre-commit-config.yaml` pins, in file order.
+
+    It reads each item's own `repo:` and `rev:` and nothing below them, so a config
+    whose hooks use YAML a small parser cannot follow still answers: of 40 public
+    configs, `runners.load` refuses two over an anchor on a hook's dependencies. Like
+    `parse_hooks` it **raises** on what it cannot read, because an item skipped here
+    reads as a hook that did not move.
+    """
+    items: list[dict[str, tuple[str, str]]] = []
+    inside = seen = False
+    dash = column = -1
+    for number, raw in enumerate(text.splitlines(), 1):
+        body = raw.strip()
+        if not body or body.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip())
+        entry = body == "-" or body.startswith("- ")
+        if indent == 0 and not entry:
+            key, _, value = body.partition(":")
+            inside = _scalar(key) == "repos"
+            if inside and value.strip() and not value.strip().startswith("#"):
+                raise Unparsed(f"line {number}: `repos:` is not a block list")
+            seen = seen or inside
+            continue
+        if not inside:
+            continue
+        if entry and dash in (-1, indent):
+            dash = indent
+            items.append({})
+            after = body[1:].lstrip()
+            column = indent + len(body) - len(after) if after else -1
+            if not after:
+                continue
+            body = after
+        elif column == -1:
+            column = indent
+        elif indent != column or entry:
+            continue  # not one of the item's own keys: its hooks, or their arguments
+        key, _, value = body.partition(":")
+        key = _scalar(key)
+        if key not in ("repo", "rev"):
+            continue
+        got = PINNED.match(value.strip())
+        if not got or key in items[-1]:
+            raise Unparsed(f"line {number}: `{body[:60]}` is not one plain `{key}:` value")
+        written = got.group("double") or got.group("single") or got.group("plain")
+        items[-1][key] = (written, got.group("comment") or "")
+    if text.strip() and not seen:
+        raise Unparsed("it has no `repos:` list at the top level")
+
+    found = []
+    for number, item in enumerate(items, 1):
+        if "repo" not in item:
+            raise Unparsed(f"item {number} under `repos:` has no `repo:` of its own")
+        repo = item["repo"][0]
+        if repo in NOT_REMOTE:
+            continue
+        if "rev" not in item:
+            raise Unparsed(f"{repo} has no `rev:` of its own")
+        rev, comment = item["rev"]
+        found.append(Pin(repo, rev, comment if SHA.match(rev) and comment else rev))
+    return found
 
 
 def parse_hooks(text: str) -> dict[str, dict[str, str]]:

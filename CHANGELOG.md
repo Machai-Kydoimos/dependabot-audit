@@ -33,6 +33,36 @@ below the root, which `discover.py` classifies too, matches either way.
 the root and one below it, and refuses a pathspec that starts with a bare `**/` anywhere
 in the skill, the references or the scripts.
 
+### A hook is dated, and read to the tool it installs (#195)
+
+On a PR that moved only a hook, `currency.py` printed `RESULT: NOTHING MOVED` at exit 0
+and named a hand step. That step's tag list carries no dates, and the PyPI one-liner
+beside it dated the tool rather than the tag the bot waits on, by the first file rather
+than the one it reads. #193's audit improvised one, and on #205 and #206 the exit said
+*current* over a gap.
+
+It now reads every config the PR changes, at both refs. For each `rev:` that moved:
+
+- **Every tag above it is listed by version number and dated as the bot dates it**: the
+  release's `published_at`, else the tag's own date. REST's tag list has no dates and
+  GraphQL's does. Over 16 hook repositories it gave git's own `creatordate` for all 2,227
+  tags. By these dates the bot proposed the newest tag outside its window on all seven
+  of this repository's hook PRs, and `integration/test_currency_live.py` re-derives that.
+- **What the rev installs is resolved at the old rev, the proposed one and the newest**,
+  and set against PyPI's newest. A mirror behind its tool is a gap with nothing to bump
+  to yet. A tool on another registry is the boundary, and exits 1: nothing read it.
+- **The `changelog.py` ranges name the tool**, or the hook repository where that is the
+  tool, and `pre-commit.md` supplies a loop that takes both.
+
+A pin frozen to a SHA is read by the version beside it, which is ordinary: of 280 pins in
+40 public configs, 103 are SHAs and 102 carry a version. The reader refuses what it cannot
+follow, because a hook skipped reads as one that did not move. It agrees with a whole
+YAML reader on the 38 configs that one can read, and reads the other two.
+
+**A failed read was a missing file.** `precommit.py` took any failure of `gh` for a 404,
+so a rate limit on the hooks file at both revs ended in `RESULT: CLEAN` at exit 0. It
+exits 2 now.
+
 ## [0.63.0] — 2026-12-25
 
 An audit whose PR moved underneath it could not finish as instructed. Phase 7 re-checks

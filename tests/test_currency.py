@@ -411,6 +411,58 @@ PIN_BEFORE = (
 PIN_AFTER = "      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4  # v10.1.0\n"
 
 
+# This repository's .github/dependabot.yml with its comments left out.
+OWN_DEPENDABOT = (
+    "version: 2\nupdates:\n  - package-ecosystem: github-actions\n    directory: /\n"
+    "    schedule:\n      interval: monthly\n\n  - package-ecosystem: pre-commit\n"
+    "    directory: /\n    schedule:\n      interval: monthly\n"
+)
+
+# Two hook repositories' tags and releases, recorded 2026-12-25. `mirrors-mypy` has
+# never published a release, so its tags' own dates are the only ones there are.
+RUFF_HOOK, MYPY_HOOK = "astral-sh/ruff-pre-commit", "pre-commit/mirrors-mypy"
+RUFF_HOOK_TAGS = [
+    ("v0.17.8", "2026-12-17T17:09:31Z"),
+    ("v0.17.7", "2026-12-10T16:25:41Z"),
+    ("v0.17.6", "2026-11-19T15:58:17Z"),
+    ("v0.17.5", "2026-11-12T17:56:24Z"),
+    ("v0.16.10", "2026-10-01T18:04:56Z"),
+    ("v0.16.9", "2026-09-24T20:39:20Z"),
+]
+RUFF_HOOK_RELEASES = [
+    ("v0.17.8", "2026-12-17T17:09:37Z"),
+    ("v0.17.7", "2026-12-10T16:25:47Z"),
+    ("v0.17.6", "2026-11-19T15:58:20Z"),
+    ("v0.17.5", "2026-11-12T17:56:28Z"),
+    ("v0.16.10", "2026-10-01T18:05:03Z"),
+    ("v0.16.9", "2026-09-24T20:39:26Z"),
+]
+MYPY_HOOK_TAGS = [
+    ("v2.5.0", "2026-12-16T19:00:38Z"),
+    ("v2.4.1", "2026-10-29T15:19:11Z"),
+    ("v2.4.0", "2026-10-02T14:49:04Z"),
+    ("v2.3.1", "2026-08-15T08:50:33Z"),
+]
+# What each installs, trimmed: ruff's from `pyproject.toml`, mypy's from `setup.py`.
+RUFF_HOOK_PYPROJECT = '[project]\nname = "ruff-pre-commit"\ndependencies = ["ruff=={}"]\n'
+MYPY_HOOK_SETUP = "from setuptools import setup\nsetup(install_requires=['mypy=={}'])\n"
+PYTHON_HOOK = "- id: x\n  entry: x\n  language: python\n"
+
+
+def hook_config(ruff: str = "v0.16.9", mypy: str = "v2.3.1") -> str:
+    """This repository's config, trimmed to what a bump can reach."""
+    return (
+        f"repos:\n  - repo: https://github.com/{RUFF_HOOK}\n    rev: {ruff}\n"
+        "    hooks:\n      - id: ruff-check\n        args: [--fix]\n"
+        f"  - repo: https://github.com/{MYPY_HOOK}\n    rev: {mypy}\n"
+        "    hooks:\n      - id: mypy\n  - repo: local\n    hooks:\n      - id: unittest\n"
+    )
+
+
+def one_file(stamp: str) -> list[dict[str, Any]]:
+    return [{"upload_time_iso_8601": stamp, "yanked": False}]
+
+
 def uv_lock(**versions: str) -> str:
     blocks = [
         f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
@@ -427,17 +479,40 @@ class World:
         self.pr = (created, author)
         self.files: dict[tuple[str, str], str] = {}
         self.releases: dict[str, list[tuple[str, str]]] = {}
+        # Tags GitHub's release list flags as pre-releases, whatever their names say.
+        self.flagged: set[str] = set()
+        self.tags: dict[str, list[tuple[str, str]]] = {}
+        # A hook repository's files: {(slug, path, rev): text}.
+        self.hooks: dict[tuple[str, str, str], str] = {}
+        # Files of a hook repository whose read fails, rather than finding nothing.
+        self.unread: set[str] = set()
         self.pypi: dict[str, dict[str, list[dict[str, Any]]]] = {}
-        self.changed_precommit = False
 
     def gh(self, args: list[str]) -> str | None:
         joined = " ".join(args)
         if "/pulls/" in joined:
             return None if self.pr[0] == "" else f"{self.pr[0]}\t{self.pr[1]}\n"
+        if "graphql" in args:
+            slug = "/".join(a[2:] for a in args if a.startswith(("o=", "n=")))
+            if slug not in self.tags:
+                return None
+            return "".join(f"{tag}\t{stamp}\n" for tag, stamp in self.tags[slug])
         for slug, rows in self.releases.items():
             if f"repos/{slug}/releases" in joined:
-                return "".join(f"{tag}\t{stamp}\n" for tag, stamp in rows)
+                return "".join(
+                    f"{tag}\t{stamp}\t{'true' if tag in self.flagged else 'false'}\n"
+                    for tag, stamp in rows
+                )
         return None
+
+    def hook_file(self, args: list[str]) -> tuple[int, str]:
+        """`precommit._gh`: a file of a hook repository at a rev, or a 404."""
+        slug, _, rest = args[1].removeprefix("repos/").partition("/contents/")
+        path, _, rev = rest.partition("?ref=")
+        if path in self.unread:
+            return 1, ""
+        text = self.hooks.get((slug, path, rev))
+        return (1, '{"message":"Not Found"}') if text is None else (0, text)
 
     def git(self, args: list[str]) -> tuple[int, str]:
         if args[0] == "show":
@@ -453,7 +528,12 @@ class World:
             )
             return (0, "\n".join(names) + "\n") if names else (128, "")
         if args[0] == "diff":
-            return (1 if self.changed_precommit else 0), ""
+            old, new = (
+                {path: text for (at, path), text in self.files.items() if at == ref}
+                for ref in args[-2:]
+            )
+            moved = sorted(p for p in old.keys() | new.keys() if old.get(p) != new.get(p))
+            return 0, "".join(f"{path}\0" for path in moved)
         return 128, ""
 
     def json_url(self, url: str) -> Any:
@@ -475,6 +555,7 @@ class Harness(unittest.TestCase):
             mock.patch("currency._gh", world.gh),
             mock.patch("currency._git", world.git),
             mock.patch("currency._json_url", world.json_url),
+            mock.patch("precommit._gh", world.hook_file),
             mock.patch.object(sys, "argv", argv),
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(io.StringIO()),
@@ -512,6 +593,34 @@ class Harness(unittest.TestCase):
         world.files[("base", ".github/dependabot.yml")] = FBS_DEPENDABOT
         world.releases["astral-sh/setup-uv"] = SETUP_UV
         return world
+
+    def hook_pr(self, number: int, created: str, **revs: str) -> World:
+        """One of this repository's own hook PRs, against the config it opened on."""
+        world = World(created)
+        world.files[("base", ".pre-commit-config.yaml")] = hook_config()
+        world.files[(f"pr-{number}", ".pre-commit-config.yaml")] = hook_config(**revs)
+        world.files[("base", ".github/dependabot.yml")] = OWN_DEPENDABOT
+        world.tags = {RUFF_HOOK: RUFF_HOOK_TAGS, MYPY_HOOK: MYPY_HOOK_TAGS}
+        world.releases = {RUFF_HOOK: RUFF_HOOK_RELEASES, MYPY_HOOK: []}
+        for tag, _ in RUFF_HOOK_TAGS:
+            world.hooks[(RUFF_HOOK, ".pre-commit-hooks.yaml", tag)] = PYTHON_HOOK
+            world.hooks[(RUFF_HOOK, "pyproject.toml", tag)] = RUFF_HOOK_PYPROJECT.format(tag[1:])
+        for tag, _ in MYPY_HOOK_TAGS:
+            world.hooks[(MYPY_HOOK, ".pre-commit-hooks.yaml", tag)] = PYTHON_HOOK
+            world.hooks[(MYPY_HOOK, "setup.py", tag)] = MYPY_HOOK_SETUP.format(tag[1:])
+        world.pypi = {
+            "ruff": {"0.17.8": one_file("2026-12-17T17:07:24Z")},
+            "mypy": {"2.5.0": one_file("2026-12-16T15:54:11Z")},
+        }
+        return world
+
+    def pr_206(self) -> World:
+        """ruff-pre-commit v0.16.9 -> v0.17.6."""
+        return self.hook_pr(206, "2026-12-01T01:11:18Z", ruff="v0.17.6")
+
+    def pr_205(self) -> World:
+        """mirrors-mypy v2.3.1 -> v2.4.1."""
+        return self.hook_pr(205, "2026-12-01T01:11:15Z", mypy="v2.4.1")
 
 
 class TestTheBotsDateIsTheLastFileListed(Harness):
@@ -638,6 +747,256 @@ class TestTheDefaultWindowIsNeverAssumed(Harness):
         self.assertIn("no `updates` entry for uv or pip", out)
 
 
+class TestAHookIsDatedByItsTag(Harness):
+    """#195. A PR that moved only a hook printed `NOTHING MOVED` at exit 0, and named a
+    hand step whose command returns no date. #193's audit improvised one, and on #205 and
+    #206 the exit said *current* over a gap."""
+
+    def test_206_has_a_gap_and_says_so(self) -> None:
+        code, out = self.run_main(self.pr_206(), 206)
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"{RUFF_HOOK} v0.16.9 -> v0.17.6: 2 newer release(s)", out)
+        line = next(ln for ln in out.splitlines() if ln.strip().startswith("v0.17.7"))
+        self.assertIn("2026-12-10T16:25:47Z", line, "the release's date, not the tag's :41")
+        self.assertIn("after the PR opened: this proposal predates it", line)
+        self.assertIn('"A gap exists inside the cooldown window" -> no follow-up for it', out)
+        self.assertIn("RESULT: GAP -- 1 of 1 moved dependency", out)
+        self.assertNotIn("NOTHING MOVED", out)
+        self.assertNotIn(MYPY_HOOK, out, "a hook that did not move has no row")
+
+    def test_205_is_dated_by_its_tag_where_there_is_no_release(self) -> None:
+        code, out = self.run_main(self.pr_205(), 205)
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"{MYPY_HOOK} v2.3.1 -> v2.4.1: 1 newer release(s)", out)
+        line = next(ln for ln in out.splitlines() if ln.strip().startswith("v2.5.0"))
+        self.assertIn("2026-12-16T19:00:38Z", line)
+
+    def test_the_window_places_each_tag(self) -> None:
+        """Opened three days after v0.17.7 and two after v0.17.8."""
+        world = self.hook_pr(9, "2026-12-20T01:11:18Z", ruff="v0.17.6")
+        _, out = self.run_main(world, 9)
+        self.assertIn('"A gap exists, outside the cooldown" -> follow up, to v0.17.7', out)
+        line = next(ln for ln in out.splitlines() if ln.strip().startswith("v0.17.8"))
+        self.assertIn("inside the window when the PR opened", line)
+
+    def test_the_newest_tag_is_current(self) -> None:
+        world = self.hook_pr(9, "2026-12-24T01:11:18Z", ruff="v0.17.8")
+        code, out = self.run_main(world, 9)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"{RUFF_HOOK} v0.16.9 -> v0.17.8: the latest", out)
+        self.assertIn("RESULT: CURRENT", out)
+
+    def test_versions_are_compared_as_numbers(self) -> None:
+        """A tag list has no version order: a backport is tagged after a later line, and
+        `v0.9.0` sorts after `v0.17.6` as text."""
+        world = self.pr_206()
+        world.tags[RUFF_HOOK] = [
+            ("v0.16.11", "2026-12-24T00:00:00Z"),
+            ("v0.9.0", "2026-12-23T00:00:00Z"),
+            *RUFF_HOOK_TAGS,
+        ]
+        _, out = self.run_main(world, 206)
+        self.assertIn("2 newer release(s)", out)
+        self.assertNotIn("v0.16.11", out)
+        self.assertNotIn("v0.9.0", out)
+
+    def test_what_is_not_a_final_version_is_not_a_candidate(self) -> None:
+        """By its name, or by GitHub's flag on a release whose name is a plain one."""
+        world = self.pr_206()
+        later = "2026-12-24T00:00:00Z"
+        world.tags[RUFF_HOOK] = [
+            ("v0.18.0rc1", later), ("nightly", later), ("v0.18.0", later), *RUFF_HOOK_TAGS,
+        ]  # fmt: skip
+        world.releases[RUFF_HOOK] = [("v0.18.0", later), *RUFF_HOOK_RELEASES]
+        world.flagged = {"v0.18.0"}
+        _, out = self.run_main(world, 206)
+        self.assertIn("2 newer release(s)", out)
+        self.assertNotIn("v0.18.0", out)
+        self.assertNotIn("nightly", out)
+
+    def test_a_frozen_pin_is_read_by_the_version_beside_it(self) -> None:
+        """What `pre-commit autoupdate --freeze` writes: 101 of 280 public pins."""
+        world = self.pr_206()
+        old, new = "a" * 40, "b" * 40
+        for ref, sha, tag in (("base", old, "v0.16.9"), ("pr-206", new, "v0.17.6")):
+            world.files[(ref, ".pre-commit-config.yaml")] = hook_config(f"{sha}  # frozen: {tag}")
+            for name in (".pre-commit-hooks.yaml", "pyproject.toml"):
+                # Served at the SHA alone: what runs is the commit, not the comment.
+                world.hooks[(RUFF_HOOK, name, sha)] = world.hooks.pop((RUFF_HOOK, name, tag))
+        code, out = self.run_main(world, 206)
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"{RUFF_HOOK} v0.16.9 -> v0.17.6: 2 newer release(s)", out)
+        self.assertIn('"ruff 0.16.9 0.17.6"', out)
+
+    def test_a_config_below_the_root_is_read(self) -> None:
+        world = self.pr_206()
+        for ref in ("base", "pr-206"):
+            text = world.files.pop((ref, ".pre-commit-config.yaml"))
+            world.files[(ref, "tools/.pre-commit-config.yaml")] = text
+        _, out = self.run_main(world, 206)
+        self.assertIn(f"{RUFF_HOOK} v0.16.9 -> v0.17.6: 2 newer release(s)", out)
+
+    def test_a_tag_written_differently_is_listed_and_named(self) -> None:
+        """The bot proposes only a tag shaped like the pin. `validate-pyproject` went
+        from `0.26` to `v0.27`, the one case in 79 public hook repositories, and a pin
+        on the old shape would otherwise read as the latest for good."""
+        world = self.hook_pr(9, "2026-12-24T01:11:18Z", ruff="v0.17.8")
+        world.tags[RUFF_HOOK] = [("0.18.0", "2026-12-18T00:00:00Z"), *RUFF_HOOK_TAGS]
+        code, out = self.run_main(world, 9)
+        self.assertEqual(code, 1, out)
+        self.assertIn("0.18.0: not written the way the pin is", out)
+
+    def test_a_moving_tag_beside_a_release_is_one_version(self) -> None:
+        world = self.pr_206()
+        world.tags[RUFF_HOOK] = [
+            ("v1", "2026-12-18T00:00:00Z"), ("v1.0.0", "2026-12-18T00:00:00Z"), *RUFF_HOOK_TAGS,
+        ]  # fmt: skip
+        _, out = self.run_main(world, 206)
+        self.assertIn("3 newer release(s)", out)
+        self.assertNotIn("not written the way the pin is", out)
+
+    def test_the_default_branch_pin_is_printed(self) -> None:
+        world = self.pr_206()
+        world.files[("origin/main", ".pre-commit-config.yaml")] = hook_config("v0.17.7")
+        _, out = self.run_main(world, 206, "--default", "origin/main")
+        self.assertIn("origin/main pins v0.17.7 now", out)
+
+
+class TestAHookIsReadToTheToolItInstalls(Harness):
+    """The second half of the question: the `rev:` names a tag, and what runs is the
+    version the hook repository's own packaging pins at it."""
+
+    def test_the_installed_versions_and_the_registrys_newest(self) -> None:
+        _, out = self.run_main(self.pr_206(), 206)
+        self.assertIn("installs ruff 0.16.9 -> 0.17.6, and 0.17.8 at v0.17.8", out)
+        self.assertIn("PyPI's newest is 0.17.8", out)
+
+    def test_the_changelog_ranges_name_the_tool(self) -> None:
+        _, out = self.run_main(self.pr_206(), 206)
+        self.assertIn(
+            'changelog.py ranges, adopted and gap: "ruff 0.16.9 0.17.6" "ruff 0.17.6 0.17.8 --gap"',
+            out,
+        )
+
+    def test_a_mirror_behind_its_tool_is_not_current(self) -> None:
+        """The newest tag installs 0.17.8 and PyPI has a later one: nothing to bump to
+        yet, and not the latest either."""
+        world = self.hook_pr(9, "2026-12-24T01:11:18Z", ruff="v0.17.8")
+        world.pypi["ruff"]["0.17.9"] = one_file("2026-12-23T00:00:00Z")
+        code, out = self.run_main(world, 9)
+        self.assertEqual(code, 1, out)
+        self.assertIn("PyPI's newest is 0.17.9", out)
+        self.assertIn("no tag installs 0.17.9 yet", out)
+        self.assertNotIn("RESULT: CURRENT", out)
+
+    def test_a_registry_that_does_not_answer_is_not_current(self) -> None:
+        world = self.hook_pr(9, "2026-12-24T01:11:18Z", ruff="v0.17.8")
+        del world.pypi["ruff"]
+        code, out = self.run_main(world, 9)
+        self.assertEqual(code, 1, out)
+        self.assertIn("PyPI's newest was not read", out)
+
+    def test_what_it_installs_that_did_not_come_back_is_not_current(self) -> None:
+        """Read as a repository that pins nothing, it was its own tool and the latest."""
+        world = self.hook_pr(9, "2026-12-24T01:11:18Z", ruff="v0.17.8")
+        world.unread = {"pyproject.toml"}
+        code, out = self.run_main(world, 9)
+        self.assertEqual(code, 1, out)
+        self.assertIn("installs: not read -- pyproject.toml of astral-sh/ruff-pre-commit", out)
+        self.assertNotIn("changelog.py ranges", out)
+
+    def test_a_tool_on_another_registry_is_the_boundary(self) -> None:
+        """`mirrors-prettier` pins npm's prettier. A range over the mirror's own commits
+        would say nothing about it and look like an answer."""
+        world = self.pr_206()
+        for key in [k for k in world.hooks if k[0] == RUFF_HOOK]:
+            del world.hooks[key]
+            if key[1] == ".pre-commit-hooks.yaml":
+                world.hooks[key] = (
+                    "- id: prettier\n  entry: prettier\n  language: node\n"
+                    f'  additional_dependencies: ["prettier@{key[2][1:]}"]\n'
+                )
+        _, out = self.run_main(world, 206)
+        self.assertIn("installs: no PyPI package named", out)
+        self.assertIn("prettier 0.17.6, for node hooks, so it is not on PyPI", out)
+        self.assertNotIn("changelog.py ranges", out)
+        world.tags[RUFF_HOOK] = [t for t in RUFF_HOOK_TAGS if t[0] in ("v0.17.6", "v0.16.9")]
+        code, out = self.run_main(world, 206)
+        self.assertIn("v0.16.9 -> v0.17.6: the latest", out)
+        self.assertEqual(code, 1, "the newest rev, over a registry nothing here read")
+
+    def test_a_hook_the_pr_adds_has_no_version_before(self) -> None:
+        world = self.pr_206()
+        key = ("base", ".pre-commit-config.yaml")
+        world.files[key] = world.files[key].replace(RUFF_HOOK, "o/another")
+        _, out = self.run_main(world, 206)
+        self.assertIn(f"{RUFF_HOOK} (new) -> v0.17.6", out)
+        self.assertIn("installs ruff (new) -> 0.17.6", out)
+        self.assertIn('changelog.py ranges, adopted and gap: "ruff 0.17.6 0.17.8 --gap"', out)
+
+    def test_a_hook_that_is_its_own_tool_is_read_by_its_tags(self) -> None:
+        """`isort` and `codespell` pin nothing: the repository is the tool."""
+        world = self.pr_206()
+        for key in [k for k in world.hooks if k[1] == "pyproject.toml"]:
+            del world.hooks[key]
+        _, out = self.run_main(world, 206)
+        self.assertIn("installs: no PyPI package named", out)
+        self.assertIn(f'"{RUFF_HOOK} v0.16.9 v0.17.6" "{RUFF_HOOK} v0.17.6 v0.17.8 --gap"', out)
+
+
+class TestAHookThatCannotBeReadIsNotCurrent(Harness):
+    def refused(self, world: World, number: int = 206) -> str:
+        code, out = self.run_main(world, number)
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("the latest\n", out)
+        self.assertNotIn("NOTHING MOVED", out)
+        return out
+
+    def test_a_tag_list_that_failed(self) -> None:
+        world = self.pr_206()
+        del world.tags[RUFF_HOOK]
+        self.assertIn(f"UNDERIVABLE -- the tags of {RUFF_HOOK}", self.refused(world))
+
+    def test_a_release_list_that_failed(self) -> None:
+        """Its dates would silently become the tags' own, and a flagged pre-release a
+        candidate."""
+        world = self.pr_206()
+        del world.releases[RUFF_HOOK]
+        self.assertIn(f"UNDERIVABLE -- gh api repos/{RUFF_HOOK}/releases", self.refused(world))
+
+    def test_a_repository_that_is_not_on_github(self) -> None:
+        world = self.pr_206()
+        for ref in ("base", "pr-206"):
+            key = (ref, ".pre-commit-config.yaml")
+            world.files[key] = world.files[key].replace("https://github.com/", "https://x.invalid/")
+        self.assertIn("UNDERIVABLE -- it is not a GitHub repository", self.refused(world))
+
+    def test_a_pin_that_names_no_version(self) -> None:
+        world = self.hook_pr(206, "2026-12-01T01:11:18Z", ruff="nightly")
+        self.assertIn("claims 'nightly', which names no version", self.refused(world))
+
+    def test_a_config_the_reader_refuses(self) -> None:
+        world = self.pr_206()
+        world.files[("pr-206", ".pre-commit-config.yaml")] = "repos: [{repo: a, rev: b}]\n"
+        self.assertIn("UNDERIVABLE -- .pre-commit-config.yaml", self.refused(world))
+
+    def test_a_config_that_changed_and_moved_no_rev(self) -> None:
+        """Dependabot bumps a hook's `additional_dependencies` too."""
+        world = self.pr_206()
+        key = ("base", ".pre-commit-config.yaml")
+        world.files[("pr-206", key[1])] = world.files[key].replace("[--fix]", "[--fix, --preview]")
+        self.assertIn("no `rev:` moved", self.refused(world))
+
+    def test_a_diff_that_failed_exits_2(self) -> None:
+        world = self.pr_206()
+        answer = world.git
+        world.git = lambda args: (  # type: ignore[method-assign]
+            (128, "") if args[0] == "diff" else answer(args)
+        )
+        code, _ = self.run_main(world, 206)
+        self.assertEqual(code, 2)
+
+
 class TestAnActionIsDatedByItsRelease(Harness):
     def test_a_moving_major_is_a_gap_only_above_its_major(self):
         """`nickg/setup-nvc@<sha>  # v1` picks up v1.x by itself."""
@@ -732,12 +1091,12 @@ class TestItSaysWhatToReadNext(Harness):
         _, out = self.run_main(self.pr_443())
         self.assertIn("A `Security` entry or a fix-mode fix in a gap takes its own row", out)
 
-    def test_a_pre_commit_bump_is_left_to_its_reference(self):
-        world = self.pr_436()
-        world.changed_precommit = True
-        _, out = self.run_main(world, 436)
-        self.assertIn("its hooks are not dated here", out)
-        self.assertIn("no `updates` entry for pre-commit", out)
+    def test_a_pr_that_moves_nothing_says_what_it_looked_for(self) -> None:
+        world = self.pr_206()
+        world.files[("pr-206", ".pre-commit-config.yaml")] = hook_config()
+        code, out = self.run_main(world, 206)
+        self.assertEqual(code, 0, out)
+        self.assertIn("NOTHING MOVED -- no uv.lock package, workflow pin or hook `rev:`", out)
 
 
 class TestWhatCannotBeReadIsNotCurrent(Harness):
