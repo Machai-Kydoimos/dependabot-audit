@@ -106,6 +106,62 @@ that breaks the rule, because ruff's page for them has no example that does. Giv
 B014 is live. The audit found that by hand, and PIE804 inert, as this does. On eight
 `fpga-board-sim` PRs the output is what 0.63.0 printed.
 
+### Mutation
+
+Each of 111 mutants failed its named test, beside a control that passed.
+
+- **The hook reads (#194, #195), 48.** A bare pathspec, or one that reaches the root
+  alone; a tag dated by itself where it has a release, or by its release alone; versions
+  ordered as text; a flagged pre-release offered; a failed read of the tags, their dates,
+  the diff, a config or a hook's own files taken for an empty one; a mirror behind its
+  tool called current; an npm package looked up on PyPI; a comment, a second `rev:` or a
+  nested one misread; and the hand query back in `pre-commit.md`.
+- **The versions in a gap (#212), 35.** Taken from the releases alone, or by number
+  alone; either end wrong by one; dates compared as text; a version under two tags
+  counted twice; a failed read of the names or of the dates unsaid; every tag dated, or
+  the first hundred only; rung 1's window blind to the tags; and each new line dropped,
+  or always printed.
+- **The rule check (#213), 28.** The pin or the config read at the PR's ref; the lockfile
+  read whichever file moved; the first of two versions or of two files taken; a hook's
+  flags dropped, an unknown one ignored or a reporting one applied; a formatter's hook
+  read as the linter's; and a pin that could not be read taken for none.
+
+Four survived a first run. Two were checks another line already made, and are gone. One
+test gained a nested `rev:`, and the suite's fake ruff no longer runs the config where a
+selection matches nothing.
+
+### Replayed
+
+0.63.0's scripts beside these, on real PRs and ranges.
+
+**`currency.py`**, on 17 PRs:
+
+| PR | What it moves | 0.63.0 | 0.64.0 |
+|---|---|---|---|
+| #98, #99, #193, #203, #204, #205, #206 | one hook | `NOTHING MOVED`, exit 0 | **a gap**, exit 1, each later tag dated and labelled |
+| #215 | two hooks | `NOTHING MOVED`, exit 0 | **a gap** for ruff, exit 1, and mypy the latest |
+| nine of `fpga-board-sim`'s | `uv.lock` and actions | | word for word what 0.63.0 printed |
+
+**`changelog.py`**, on the shapes it got wrong, besides the 40 ranges above:
+
+| Range | 0.63.0 | 0.64.0 |
+|---|---|---|
+| mypy 2.3.1 → 2.4.1 | 1 section | 2 sections for 2 versions |
+| boto3 1.42.10 → 1.42.12 | 1 section | 2 sections for 2 versions |
+| setuptools 80.10.0 → 80.10.2 | 1 release, 1 section | 2 releases, 2 sections for 2 versions |
+| numpy 1.26.3 → 1.26.5 | 0 releases | 1 release |
+
+Django 4.2.8 → 5.0, pydantic 1.10.10 → 2.0 and urllib3 1.26.15 → 2.0.0 count one version
+each, and not the 22, 17 and 5 backports tagged after it.
+
+**`rulecheck.py`**, on #206's nine rules: 0.63.0 exits 2 with nothing. Here RUF059 and
+UP006 are live, DOC102, FURB131, FURB177, PIE804 and PLR1708 are inert, and B014 and
+PYI021 each ask for an input.
+
+**The two shipped blocks**, `SKILL.md`'s for currency and the loop in `pre-commit.md` that
+reads the ranges it prints, ran end to end on #205 and #206. No model has followed them
+yet: no whole audit has run on this version.
+
 ## [0.63.0] — 2026-12-25
 
 An audit whose PR moved underneath it could not finish as instructed. Phase 7 re-checks
