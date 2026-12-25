@@ -78,10 +78,9 @@ reasoning `references/actions.md` reaches for a `uses:` tag pin.
 REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner); SCRATCH="${SCRATCH:-${TMPDIR:-/tmp}/dbaudit-${REPO/\//-}-<N>}"
 . "$SCRATCH/phase0.env" || { echo "no handoff in $SCRATCH — re-run Phase 0" >&2; exit 2; }
 
-# The hook repo and both revs come out of the diff, which is one file and a
-# handful of lines. Read them; do not take the versions off the PR title, which
-# a grouped bump does not name.
-git diff -U3 "$BASE_SHA...pr-<N>" -- '**/.pre-commit-config.yaml'
+# The hook repo and both revs come out of the diff, at the root or below it.
+# Read them there: a grouped bump's title does not name the versions.
+git diff -U3 "$BASE_SHA...pr-<N>" -- ':(glob)**/.pre-commit-config.yaml'
 
 P="${SCRIPTS:?not in the handoff — re-run Phase 0}/precommit.py"
 python3 "$P" --repo <owner>/<name> --from <old rev> --to <new rev> \

@@ -7526,6 +7526,56 @@ class TestAMovedHeadRestartsFromPhase0(SkillHarness):
                 )
 
 
+class TestAPathspecReachesTheRoot(SkillHarness):
+    """#194. `git diff ... -- '**/.pre-commit-config.yaml'` printed nothing, at exit 0.
+
+    Without `:(glob)` git gives `**` no meaning beyond `*`, and the `/` after it is a
+    literal one, so a file at the root never matches. The root is where pre-commit
+    looks for its config, so the block that gives Phase 1 the hook repository and both
+    revs came back empty on the ordinary repository, and said nothing about why.
+    """
+
+    def test_the_diff_shows_a_config_at_the_root_and_a_nested_one(self) -> None:
+        """Run, not read: the shipped command, in a repository that has both."""
+        section = next(sec for name, sec in self._handoffs(1) if name == "pre-commit.md")
+        lines = [ln for b in bash_blocks(section) for ln in b.splitlines()]
+        command = [ln for ln in lines if ln.startswith("git diff")]
+        self.assertEqual(len(command), 1, "Phase 1 reads the revs out of one `git diff`")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _git(root, "init", "-q", "-b", "main")
+            configs = [root / ".pre-commit-config.yaml", root / "sub/.pre-commit-config.yaml"]
+            for number, rev in enumerate(("v1.0.0", "v2.0.0")):
+                for path in configs:
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_text(f"repos:\n- repo: r\n  rev: {rev}\n", encoding="utf-8")
+                _git(root, "add", "-A")
+                _git(root, "commit", "-qm", rev)
+                _git(root, "branch", ("base", "pr-7")[number])
+            done = subprocess.run(
+                ["bash", "-c", command[0].replace("<N>", "7")],
+                cwd=root,
+                env={**os.environ, "BASE_SHA": "base", "GIT_PAGER": "cat"},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+        for shown in (".pre-commit-config.yaml", "sub/.pre-commit-config.yaml"):
+            with self.subTest(config=shown):
+                self.assertIn(f"+++ b/{shown}\n", done.stdout)
+
+    def test_no_shipped_pathspec_starts_with_a_bare_double_star(self) -> None:
+        """Every other one: a script's argv as much as a block."""
+        bare = re.compile(r"""["']\*\*/""")
+        self.assertRegex("-- '**/x'", bare, "control: the shape #194 shipped")
+        self.assertNotRegex("-- ':(glob)**/x'", bare)
+        shipped = [SKILL, *(PLUGIN / "references").glob("*.md"), *(PLUGIN / "scripts").glob("*.py")]
+        self.assertGreater(len(shipped), 15, "the scan has stopped reaching the plugin's files")
+        for path in shipped:
+            with self.subTest(path=path.name):
+                self.assertIsNone(bare.search(path.read_text(encoding="utf-8")))
+
+
 class TestTheHandoffListAgreesWithTheOutputsTable(SkillHarness):
     """#216. Phase 0 names each output's values twice: in the comment saying what
     `phase0.env` defines, and in the outputs table. `discover.py` has returned

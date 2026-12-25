@@ -11,6 +11,28 @@ patch.
 
 ## [Unreleased]
 
+## [0.64.0] — 2026-12-25
+
+A `pre-commit` bump now gets the same scripted answers as a `uv.lock` one. The command
+that reads its revs printed nothing for a config at the root (#194); `currency.py` said
+*nothing moved*, at exit 0, on the PRs where a hook had (#195); `changelog.py` read one
+version of a gap where the project tags without releasing, as mypy does (#212); and
+`rulecheck.py` could not run at all where the tool is pinned by a hook (#213). The audits
+of #193, #205 and #206 filled those in by hand.
+
+### The config diff reaches the root (#194)
+
+`pre-commit.md` § Phase 1 reads the hook repository and both revs out of `git diff … --
+'**/.pre-commit-config.yaml'`. Without `:(glob)` git gives `**` no meaning beyond `*`,
+and the `/` after it is a literal one, so a config at the root, which is where
+pre-commit looks for it, never matched. On all seven of this repository's hook PRs the
+command printed no `rev:` line and exited 0; with `:(glob)` it prints both. A config
+below the root, which `discover.py` classifies too, matches either way.
+
+`TestAPathspecReachesTheRoot` runs the shipped command in a repository with a config at
+the root and one below it, and refuses a pathspec that starts with a bare `**/` anywhere
+in the skill, the references or the scripts.
+
 ## [0.63.0] — 2026-12-25
 
 An audit whose PR moved underneath it could not finish as instructed. Phase 7 re-checks
@@ -8070,7 +8092,8 @@ gives the read-only subset a name.
 - Repo specifics are derived every run and never cached; only non-derivable
   landmines are persisted, via the Phase 8 learning loop.
 
-[Unreleased]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.63.0...HEAD
+[Unreleased]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.64.0...HEAD
+[0.64.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.63.0...v0.64.0
 [0.63.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.62.0...v0.63.0
 [0.62.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.61.0...v0.62.0
 [0.61.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.60.0...v0.61.0
