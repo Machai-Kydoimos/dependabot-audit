@@ -159,8 +159,26 @@ UP006 are live, DOC102, FURB131, FURB177, PIE804 and PLR1708 are inert, and B014
 PYI021 each ask for an input.
 
 **The two shipped blocks**, `SKILL.md`'s for currency and the loop in `pre-commit.md` that
-reads the ranges it prints, ran end to end on #205 and #206. No model has followed them
-yet: no whole audit has run on this version.
+reads the ranges it prints, ran end to end on #205 and #206.
+
+**A whole audit** of #206, by a fresh session in a fresh clone on this version: merge
+as-is, then follow up at once to v0.17.8, confidence high, for $2.00. It ran the config
+diff and the currency block as written, `changelog.py` on the two ranges they gave it and
+`rulecheck.py` on 27 rules, and dated nothing by hand. Two fixes in the gap are live here,
+and it reproduced both: `B014`'s drops a handler from an `except` clause, and `RUF068`'s
+turns a tuple in `__all__` into a string.
+
+Two findings for a later version. Neither moved the verdict:
+
+- **`rulecheck.py` calls `RUF100` inert in a repository that runs it**, and has since
+  0.61.0. Its forced run is `--select RUF100`, which turns every other rule off, so each
+  `noqa` that suppresses one reads as unused, 44 of them here. The audit caught it with a
+  probe of its own. Tried with `--extend-select` for that rule, the script has it live here
+  and inert in `fpga-board-sim`, which is right for both.
+- **`changelog.py`'s list of fix-mode lines misses one worded as `RUF068`'s is**, *"Avoid
+  turning a `__all__` tuple into a parenthesized expression"*. The audit found it in the
+  prose. Six bullets in ruff 0.14 to 0.17 are worded so and not listed, and all six change
+  what a fix writes.
 
 ## [0.63.0] — 2026-12-25
 
