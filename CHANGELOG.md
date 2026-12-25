@@ -11,6 +11,175 @@ patch.
 
 ## [Unreleased]
 
+## [0.64.0] — 2026-12-25
+
+A `pre-commit` bump now gets the same scripted answers as a `uv.lock` one. The command
+that reads its revs printed nothing for a config at the root (#194); `currency.py` said
+*nothing moved*, at exit 0, on the PRs where a hook had (#195); `changelog.py` read one
+version of a gap where the project tags without releasing, as mypy does (#212); and
+`rulecheck.py` could not run at all where the tool is pinned by a hook (#213). The audits
+of #193, #205 and #206 filled those in by hand.
+
+### The config diff reaches the root (#194)
+
+`pre-commit.md` § Phase 1 reads the hook repository and both revs out of `git diff … --
+'**/.pre-commit-config.yaml'`. Without `:(glob)` git gives `**` no meaning beyond `*`,
+and the `/` after it is a literal one, so a config at the root, which is where
+pre-commit looks for it, never matched. On all seven of this repository's hook PRs the
+command printed no `rev:` line and exited 0; with `:(glob)` it prints both. A config
+below the root, which `discover.py` classifies too, matches either way.
+
+`TestAPathspecReachesTheRoot` runs the shipped command in a repository with a config at
+the root and one below it, and refuses a pathspec that starts with a bare `**/` anywhere
+in the skill, the references or the scripts.
+
+### A hook is dated, and read to the tool it installs (#195)
+
+On a PR that moved only a hook, `currency.py` printed `RESULT: NOTHING MOVED` at exit 0
+and named a hand step. That step's tag list carries no dates, and the PyPI one-liner
+beside it dated the tool rather than the tag the bot waits on, by the first file rather
+than the one it reads. #193's audit improvised one, and on #205 and #206 the exit said
+*current* over a gap.
+
+It now reads every config the PR changes, at both refs. For each `rev:` that moved:
+
+- **Every tag above it is listed by version number and dated as the bot dates it**: the
+  release's `published_at`, else the tag's own date. REST's tag list has no dates and
+  GraphQL's does. Over 16 hook repositories it gave git's own `creatordate` for all 2,227
+  tags. By these dates the bot proposed the newest tag outside its window on all seven
+  of this repository's hook PRs, and `integration/test_currency_live.py` re-derives that.
+- **What the rev installs is resolved at the old rev, the proposed one and the newest**,
+  and set against PyPI's newest. A mirror behind its tool is a gap with nothing to bump
+  to yet. A tool on another registry is the boundary, and exits 1: nothing read it.
+- **The `changelog.py` ranges name the tool**, or the hook repository where that is the
+  tool, and `pre-commit.md` supplies a loop that takes both.
+
+A pin frozen to a SHA is read by the version beside it, which is ordinary: of 280 pins in
+40 public configs, 103 are SHAs and 102 carry a version. The reader refuses what it cannot
+follow, because a hook skipped reads as one that did not move. It agrees with a whole
+YAML reader on the 38 configs that one can read, and reads the other two.
+
+**A failed read was a missing file.** `precommit.py` took any failure of `gh` for a 404,
+so a rate limit on the hooks file at both revs ended in `RESULT: CLEAN` at exit 0. It
+exits 2 now.
+
+### Every version a bump spans is read, released or not (#212)
+
+mypy publishes no releases, so on #205's 2.3.1 → 2.4.1 `changelog.py` looked for 2.4.1's
+section alone. It printed `1 section(s) for the versions in the gap`, and the 284 lines on
+2.4.0, the feature release, never reached the evidence file.
+
+The versions come from the repository's tags now: numbered above `--from` and up to `--to`,
+and tagged no later than `--to`. The date keeps out a line that is still patched. By number
+alone, Django 4.2.8 → 5.0 would count 22 backports that 5.0 does not hold. The names are
+one call, and a gap of one version, the usual bump, needs no dates.
+
+- **Each version is asked for, and one with no section is named with where its text is**:
+  rung 1's release notes, a section written after the tag, or the commit range alone.
+- **Rung 1 dropped notes the same way.** Where either end of the bump was tagged and never
+  released it read `--to`'s notes or none, so numpy 1.26.3 → 1.26.5 said `0 release(s) in
+  the gap` over 1.26.4's. Of 36 projects, 14 have tagged a version without releasing it.
+- **A section only the default branch has is no longer said to DIFFER** from one at the tag
+  that is not there, as mypy 2.3.1's was.
+
+Over the 40 ranges this repository's and `fpga-board-sim`'s PRs print, the evidence keeps
+every block it had and gains four mypy sections.
+
+### A rule is checked where a hook pins the tool (#213)
+
+On #206 `changelog.py` named nine rules with fix-mode entries and printed the
+`rulecheck.py` call that says which of them this repo runs. That exited 2 on `cannot read
+uv.lock`, because this repository's ruff is the `rev:` of a hook. The audit ran the probes
+by hand, and B014, whose fix can drop an exception from a handler, decided how urgent the
+follow-up was.
+
+- **The version comes from the file the PR moves, always at the base**: `uv.lock`, or what
+  the hook repository installs at the config's `rev:`. A repository can pin ruff in both,
+  and a PR that moves both apart is refused.
+- **A hook's own flags count.** Of 25 lint hooks in 40 public configs, 4 pass their own
+  `--select`, and read from the config alone their rules would be reported inert in a
+  repository that runs them. The config is run under those flags as well. A flag that only
+  writes, reports or narrows is ignored, and any other is refused by name.
+
+On #206 it answers seven of the nine rules unaided. For B014 and PYI021 it asks for an input
+that breaks the rule, because ruff's page for them has no example that does. Given one,
+B014 is live. The audit found that by hand, and PIE804 inert, as this does. On eight
+`fpga-board-sim` PRs the output is what 0.63.0 printed.
+
+### Mutation
+
+Each of 111 mutants failed its named test, beside a control that passed.
+
+- **The hook reads (#194, #195), 48.** A bare pathspec, or one that reaches the root
+  alone; a tag dated by itself where it has a release, or by its release alone; versions
+  ordered as text; a flagged pre-release offered; a failed read of the tags, their dates,
+  the diff, a config or a hook's own files taken for an empty one; a mirror behind its
+  tool called current; an npm package looked up on PyPI; a comment, a second `rev:` or a
+  nested one misread; and the hand query back in `pre-commit.md`.
+- **The versions in a gap (#212), 35.** Taken from the releases alone, or by number
+  alone; either end wrong by one; dates compared as text; a version under two tags
+  counted twice; a failed read of the names or of the dates unsaid; every tag dated, or
+  the first hundred only; rung 1's window blind to the tags; and each new line dropped,
+  or always printed.
+- **The rule check (#213), 28.** The pin or the config read at the PR's ref; the lockfile
+  read whichever file moved; the first of two versions or of two files taken; a hook's
+  flags dropped, an unknown one ignored or a reporting one applied; a formatter's hook
+  read as the linter's; and a pin that could not be read taken for none.
+
+Four survived a first run. Two were checks another line already made, and are gone. One
+test gained a nested `rev:`, and the suite's fake ruff no longer runs the config where a
+selection matches nothing.
+
+### Replayed
+
+0.63.0's scripts beside these, on real PRs and ranges.
+
+**`currency.py`**, on 17 PRs:
+
+| PR | What it moves | 0.63.0 | 0.64.0 |
+|---|---|---|---|
+| #98, #99, #193, #203, #204, #205, #206 | one hook | `NOTHING MOVED`, exit 0 | **a gap**, exit 1, each later tag dated and labelled |
+| #215 | two hooks | `NOTHING MOVED`, exit 0 | **a gap** for ruff, exit 1, and mypy the latest |
+| nine of `fpga-board-sim`'s | `uv.lock` and actions | | word for word what 0.63.0 printed |
+
+**`changelog.py`**, on the shapes it got wrong, besides the 40 ranges above:
+
+| Range | 0.63.0 | 0.64.0 |
+|---|---|---|
+| mypy 2.3.1 → 2.4.1 | 1 section | 2 sections for 2 versions |
+| boto3 1.42.10 → 1.42.12 | 1 section | 2 sections for 2 versions |
+| setuptools 80.10.0 → 80.10.2 | 1 release, 1 section | 2 releases, 2 sections for 2 versions |
+| numpy 1.26.3 → 1.26.5 | 0 releases | 1 release |
+
+Django 4.2.8 → 5.0, pydantic 1.10.10 → 2.0 and urllib3 1.26.15 → 2.0.0 count one version
+each, and not the 22, 17 and 5 backports tagged after it.
+
+**`rulecheck.py`**, on #206's nine rules: 0.63.0 exits 2 with nothing. Here RUF059 and
+UP006 are live, DOC102, FURB131, FURB177, PIE804 and PLR1708 are inert, and B014 and
+PYI021 each ask for an input.
+
+**The two shipped blocks**, `SKILL.md`'s for currency and the loop in `pre-commit.md` that
+reads the ranges it prints, ran end to end on #205 and #206.
+
+**A whole audit** of #206, by a fresh session in a fresh clone on this version: merge
+as-is, then follow up at once to v0.17.8, confidence high, for $2.00. It ran the config
+diff and the currency block as written, `changelog.py` on the two ranges they gave it and
+`rulecheck.py` on 27 rules, and dated nothing by hand. Two fixes in the gap are live here,
+and it reproduced both: `B014`'s drops a handler from an `except` clause, and `RUF068`'s
+turns a tuple in `__all__` into a string.
+
+Two findings for a later version. Neither moved the verdict:
+
+- **`rulecheck.py` calls `RUF100` inert in a repository that runs it**, and has since
+  0.61.0. Its forced run is `--select RUF100`, which turns every other rule off, so each
+  `noqa` that suppresses one reads as unused, 44 of them here. The audit caught it with a
+  probe of its own. Tried with `--extend-select` for that rule, the script has it live here
+  and inert in `fpga-board-sim`, which is right for both.
+- **`changelog.py`'s list of fix-mode lines misses one worded as `RUF068`'s is**, *"Avoid
+  turning a `__all__` tuple into a parenthesized expression"*. The audit found it in the
+  prose. Six bullets in ruff 0.14 to 0.17 are worded so and not listed, and all six change
+  what a fix writes.
+
 ## [0.63.0] — 2026-12-25
 
 An audit whose PR moved underneath it could not finish as instructed. Phase 7 re-checks
@@ -8070,7 +8239,8 @@ gives the read-only subset a name.
 - Repo specifics are derived every run and never cached; only non-derivable
   landmines are persisted, via the Phase 8 learning loop.
 
-[Unreleased]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.63.0...HEAD
+[Unreleased]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.64.0...HEAD
+[0.64.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.63.0...v0.64.0
 [0.63.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.62.0...v0.63.0
 [0.62.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.61.0...v0.62.0
 [0.61.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.60.0...v0.61.0

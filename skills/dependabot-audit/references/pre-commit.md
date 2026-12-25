@@ -78,10 +78,9 @@ reasoning `references/actions.md` reaches for a `uses:` tag pin.
 REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner); SCRATCH="${SCRATCH:-${TMPDIR:-/tmp}/dbaudit-${REPO/\//-}-<N>}"
 . "$SCRATCH/phase0.env" || { echo "no handoff in $SCRATCH — re-run Phase 0" >&2; exit 2; }
 
-# The hook repo and both revs come out of the diff, which is one file and a
-# handful of lines. Read them; do not take the versions off the PR title, which
-# a grouped bump does not name.
-git diff -U3 "$BASE_SHA...pr-<N>" -- '**/.pre-commit-config.yaml'
+# The hook repo and both revs come out of the diff, at the root or below it.
+# Read them there: a grouped bump's title does not name the versions.
+git diff -U3 "$BASE_SHA...pr-<N>" -- ':(glob)**/.pre-commit-config.yaml'
 
 P="${SCRIPTS:?not in the handoff — re-run Phase 0}/precommit.py"
 python3 "$P" --repo <owner>/<name> --from <old rev> --to <new rev> \
@@ -98,60 +97,42 @@ reader uses to size the blast radius.
 
 ## Phase 2 — Currency
 
-**Two questions, and a bot PR answers neither.** The `rev:` and the tool version
-are different things, and a bump can be current in one and stale in the other.
+**Two questions, and a bot PR answers neither.** Is this the newest `rev:` of the
+hook repository, and is the tool that rev installs the newest of the tool?
+`currency.py`, in `SKILL.md` § Phase 2, answers both. It dates every tag above the
+proposal as the bot dates it, reads what the repository installs at the old rev, the
+proposed one and the newest, and sets that against PyPI's newest. A mirror can lag
+its tool, and then the script says no tag installs the newest yet.
 
-1. **Is this the newest rev of the hook repository?** `gh api repos/<o>/<n>/tags`.
-2. **Is the tool version it installs the newest of the tool?** This is the one
-   that matters, and the script has already derived it — `installs at to` names
-   the package and version out of the hook repo's own packaging.
+**`installs: no PyPI package named` has two causes**, and the line says which:
 
-Take answer 2 to the registry the tool actually lives in, and **check which one
-that is before you do**:
+| Cause | What it leaves |
+|---|---|
+| nothing pins a tool, because the hook repository is the tool, as `isort`'s is | its tags are the versions, and the ranges name the repository |
+| the tool is *not on PyPI*: the hook's `language` is `node`, say | **the boundary. Report it.** Do not improvise a recipe from the shape of the PyPI one |
 
-| Hook `language` | Registry | Covered here |
-|---|---|---|
-| `python` | PyPI | **yes** — `scripts/changelog.py --package` reads the gap end to end |
-| anything else | npm, rubygems, crates.io … | **no.** Report the boundary. Do not improvise a recipe from the shape of the PyPI one |
-
-**`scripts/audit.py` does not apply here, and this file used to say it did.** It
-takes a lockfile positional and sniffs the content; handed a package name it exits
-with `cannot read <name>`. A `pre-commit` bump has no lockfile, so the currency
-read is two commands rather than one script:
+**`scripts/audit.py` does not apply here**: it takes a lockfile, and a hook bump has
+none. The changelog does, once per range `currency.py` printed:
 
 ```bash
 # Fresh call: nothing survives one, so re-derive $SCRATCH and re-source Phase 0.
 REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner); SCRATCH="${SCRATCH:-${TMPDIR:-/tmp}/dbaudit-${REPO/\//-}-<N>}"
 . "$SCRATCH/phase0.env" || { echo "no handoff in $SCRATCH — re-run Phase 0" >&2; exit 2; }
 
-# The registry's true latest AND when it was published. currency.py prints the
-# boundary, measured from the PR's opening and never from now; the timestamp is
-# what separates "the bot is behind" from "the bot is inside the cooldown".
-python3 -c 'import json,sys,urllib.request as u; d=json.load(u.urlopen("https://pypi.org/pypi/"+sys.argv[1]+"/json")); v=d["info"]["version"]; f=d["releases"][v][0]; print("latest="+v, "published="+f["upload_time_iso_8601"], "yanked="+str(f["yanked"]))' <pkg>
-
-# The gap's changelog, which IS scripted — `--package`, no lockfile needed.
-python3 "${SCRIPTS:?not in the handoff — re-run Phase 0}/changelog.py" \
-  --scratch "$SCRATCH" --package <pkg> --from <old version> --to <new version>
+# Read each whole: a `| tail` cuts the scan and the prose.
+for r in <currency.py's changelog.py ranges, adopted and gap>; do set -- $r
+  case $1 in */*) from=--repo-slug ;; *) from=--package ;; esac
+  python3 "${SCRIPTS:?not in the handoff — re-run Phase 0}/changelog.py" \
+    --scratch "$SCRATCH" $from "$1" --from "$2" --to "$3" ${4:+"$4"}
+  echo "changelog exit: $?"
+done
 ```
 
-Measured on `ruff`, 2026-09-04: `latest=0.16.6 published=2026-09-03T16:56:40Z
-yanked=False`; and `changelog.py` resolved `astral-sh/ruff` from PyPI's metadata
-on its own, read all three rungs, and reported **266 of 307 commits unreconciled**
-against what the release notes claim. That reconciliation is the reason to run it
-rather than reading the notes.
+`uv-lock.md` § Phase 2 says how to read what it prints, when to add `--write-mode`,
+and how `rulecheck.py` settles a rule it names. All three hold here unchanged: the
+tool that runs is the one the `rev:` installs **at the base**, under the hook's `args:`.
 
-The script prints the language and says which of those two rows applies. This is
-the whole of #109's argument: for a Python hook, resolving the requirement puts
-Phases 2 and 3 back on **covered** ground rather than the hand-run footing a
-boundary Hold leaves them on. For a node hook it does not, and saying so is the
-point of naming it.
-
-**Where the two answers disagree, say which one you checked.** A mirror can lag
-the tool it mirrors by days. `mirrors-mypy` and `ruff-pre-commit` both release
-within hours, so the gap is usually zero — and "usually zero" is a reason to read
-the number, not to assume it.
-
-**A tag that looks like a version is making a claim.** The script compares it
+**A tag that looks like a version is making a claim.** `precommit.py` compares it
 against the packaging pin and reports a disagreement as a finding, because a
 reader takes `rev: v0.16.5` to mean the tool is 0.16.5 and nothing enforces that.
 It makes the comparison only where the tag is shaped like a dotted version: a

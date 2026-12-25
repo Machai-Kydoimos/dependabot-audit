@@ -362,7 +362,7 @@ crate the entry names.
 
 Then the claim rests on a config line, and a config line is an assertion about a
 *file* while the verdict is about the *tool*. `rulecheck.py` runs the tool at the
-version `uv.lock` pins at the base, over the PR's files **at its ref**, so it needs
+version this repo pins at the base, over the PR's files **at its ref**, so it needs
 no worktree and runs under `--no-execute`:
 
 ```bash

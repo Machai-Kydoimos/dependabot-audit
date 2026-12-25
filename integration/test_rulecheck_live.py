@@ -188,5 +188,52 @@ class TestTheRuleCheckLive(unittest.TestCase):
         self.assertIn("MD018: LIVE HERE -- this config runs MD018; the tree carries none", out)
 
 
+HOOKS = """\
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: {rev}
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-check
+        alias: names
+        args: [--select=N8]
+"""
+
+
+@live
+@unittest.skipUnless(shutil.which("gh"), "a hook's packaging is read from GitHub with gh")
+class TestAHookPinnedToolLive(unittest.TestCase):
+    """#213. No lockfile: the base's `rev:` says which ruff runs, and a second hook
+    selects a rule the config does not."""
+
+    def test_the_bases_rev_and_its_hooks_flags_are_what_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, scratch = pathlib.Path(tmp, "repo"), pathlib.Path(tmp, "scratch")
+            repo.mkdir()
+            scratch.mkdir()
+            git(repo, "init", "-q", "-b", "main")
+            git(repo, "config", "user.email", "t@example.invalid")
+            git(repo, "config", "user.name", "t")
+            (repo / ".pre-commit-config.yaml").write_text(HOOKS.format(rev="v0.16.7"))
+            (repo / "pyproject.toml").write_text('[tool.ruff.lint]\nselect = ["E", "F"]\n')
+            (repo / "app.py").write_text("def BadName() -> None:\n    pass\n")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-q", "-m", "base")
+            base = git(repo, "rev-parse", "HEAD")
+            (repo / ".pre-commit-config.yaml").write_text(HOOKS.format(rev="v0.16.8"))
+            git(repo, "commit", "-q", "-am", "pr")
+            git(repo, "branch", "pr-1")
+            argv = [sys.executable, str(SCRIPT), "--scratch", str(scratch), "--ref", "pr-1"]
+            argv += ["--base", base, "--tool", "ruff", "--check", "N802", "--check", "SIM117"]
+            done = subprocess.run(argv, cwd=repo, capture_output=True, text=True, timeout=600)
+        out = done.stdout + done.stderr
+        self.assertEqual(done.returncode, 1, out)
+        self.assertIn("ruff 0.16.7, what astral-sh/ruff-pre-commit v0.16.7 installs", out)
+        self.assertNotIn("0.16.8", out)
+        self.assertIn("N802: LIVE HERE -- this config, under a hook's --select=N8, runs N802", out)
+        self.assertIn("SIM117: INERT HERE", out)
+
+
 if __name__ == "__main__":
     unittest.main()

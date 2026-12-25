@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 2's rule check for `uv.lock`: does this repo's config run the rule an entry names?
+"""Phase 2's rule check: does this repo run the rule a changelog entry names?
 
 A config line is a claim about a *file*, and the verdict is about the *tool*. When a
 changelog entry names a rule this repo disables or never enables, this runs the tool
@@ -13,10 +13,11 @@ confirmed by running ruff with the rule named."*
 
 What this does instead:
 
-  1. reads the tool's version from `uv.lock` at `--base`, never at the PR's ref. The
-     check stays inside `--no-execute` because the tool is the one this repo runs
-     today, from PyPI. A version read from the PR's lockfile would let an untrusted
-     PR choose what runs here;
+  1. reads the tool's version at `--base`, never at the PR's ref, out of the file the PR
+     moves: `uv.lock`, or a pre-commit config, where it is what the hook repository
+     installs at the base's `rev:` (#213). The check stays inside `--no-execute` because
+     the tool is the one this repo runs today, from PyPI. A version read from the PR's
+     side would let an untrusted PR choose what runs here;
   2. writes every regular file at `--ref` under `<scratch>/<ref>-rulecheck` with
      `git cat-file`, as `pipaudit.py` writes its manifests. A symlink or a submodule
      is named and skipped, and a path that climbs out is refused. The files are the
@@ -64,6 +65,11 @@ The traps the prose carried, each measured on ruff 0.16.7 and rumdl 0.2.72:
   - **dropping the config falls back to the tool's defaults**, which leave out most
     rules. Under an allow-list, a run with the config and one without both go
     silent. So every run that asks about the rule names it;
+  - **a hook can run a rule its config leaves off.** Of 25 lint hooks in 40 public
+    configs, 4 pass their own `--select`, most of them as a second hook beside the plain
+    one. So this config is also run under each hook's selecting flags, as they stand at
+    the base, and a flag that is not known is refused by name. The forced run carries
+    none of them: ruff is silent on `--ignore=X --select X`;
   - **an isolated run is not the gate's file set.** `--isolated` drops the config's
     `exclude` too, so the exposure run the prose prescribed counted files the gate
     never reads. ruff's `--select` on the command line beats the config's `ignore`
@@ -97,8 +103,8 @@ says which it is.
     rulecheck.py --scratch DIR --ref pr-<N> --base <merge base> --tool ruff|rumdl \\
         --check <RULE>[=<an input it fires on>] [--check ...]
 
-Requires Python 3.11+ (tomllib), `git`, `uv`, `gh` for rumdl's pages, and network
-access: `uvx`, PyPI, and GitHub.
+Requires Python 3.11+ (tomllib), `git`, `uv`, `gh` for rumdl's pages and a hook's
+packaging, and network access: `uvx`, PyPI, and GitHub.
 """
 
 from __future__ import annotations
@@ -113,7 +119,11 @@ import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import NoReturn
+from typing import NamedTuple, NoReturn
+
+import changelog
+import precommit
+import runners
 
 TIMEOUT = 300
 TOOLS = ("ruff", "rumdl")
@@ -137,6 +147,30 @@ MAX_EXAMPLES = 20
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*([\w+-]*)")
 
 LIVE, INERT, UNDERIVABLE = "LIVE HERE", "INERT HERE", "UNDERIVABLE"
+
+# The hook ids that run each tool's linter. `ruff-format` runs no rule.
+LINTS = {"ruff": {"ruff", "ruff-check"}, "rumdl": {"rumdl", "rumdl-check", "rumdl-fmt"}}
+# What a hook's own `args:` can do to the rules that run, and whether a value follows.
+# WIDENS can run a rule the config leaves off, so this config is run under it too. QUIET
+# cannot: it writes, reports or narrows. Of 25 lint hooks in 40 public configs, 4 widen
+# and none passes a flag outside these tables.
+WIDENS = {
+    "ruff": {"--select": True, "--extend-select": True, "--preview": False},
+    "rumdl": {"--enable": True, "-e": True, "--extend-enable": True},
+}
+QUIET = {
+    **dict.fromkeys((
+        "--fix", "-f", "--no-fix", "--fix-only", "--unsafe-fixes", "--no-unsafe-fixes", "--diff",
+        "--show-fixes", "--exit-non-zero-on-fix", "--exit-zero", "--force-exclude", "--no-preview",
+        "--no-cache", "-n", "--quiet", "-q", "--silent", "-s", "--verbose", "-v", "--statistics",
+        "--show-full-path", "--stderr",
+    ), False),
+    **dict.fromkeys((
+        "--ignore", "--extend-ignore", "--disable", "-d", "--extend-disable", "--exclude",
+        "--extend-exclude", "--fixable", "--unfixable", "--extend-fixable", "--output-format",
+        "--color", "--cache-dir",
+    ), True),
+}  # fmt: skip
 
 
 def fail(what: str) -> NoReturn:
@@ -207,36 +241,144 @@ def fences(text: str, langs: set[str]) -> list[str]:
     return found
 
 
-def pinned(base: str, tool: str) -> str:
-    """The one version of `tool` that `uv.lock` pins from a registry at `base`."""
-    proc = run(["git", "show", f"{base}:uv.lock"])
+class Pinned(NamedTuple):
+    """The version this repo runs at the base, where that was read, and its hooks' flags."""
+
+    version: str
+    how: str
+    # Per lint hook, the flags that can run a rule the config leaves off.
+    widened: list[list[str]]
+
+
+def moved(base: str, ref: str) -> list[str]:
+    """What the PR moves that can pin a tool: `uv.lock`, or a pre-commit config.
+
+    A repository can pin ruff in both, at two versions, and the one the PR moves is the
+    one the question is about. A PR that moves neither is read as a lockfile's.
+    """
+    proc = run(["git", "diff", "--name-only", "-z", base, ref])
     if proc.returncode != 0:
-        fail(f"cannot read uv.lock at {base}: {first_line(text_of(proc, 'stderr'))}")
+        fail(f"cannot list what {ref} changes from {base}: {first_line(text_of(proc, 'stderr'))}")
+    changed = [path for path in text_of(proc).split("\0") if path]
+    return [
+        path
+        for path in changed
+        if path == "uv.lock" or PurePosixPath(path).name == precommit.CONFIG_FILE
+    ] or ["uv.lock"]
+
+
+def pinned(base: str, ref: str, tool: str) -> Pinned:
+    """The one version of `tool` this repo runs at `base`, from the file the PR moves."""
+    found: list[Pinned] = []
+    why: list[str] = []
+    paths = moved(base, ref)
+    for path in paths:
+        proc = run(["git", "show", f"{base}:{path}"])
+        if proc.returncode != 0:
+            why.append(f"cannot read {path} at {base}: {first_line(text_of(proc, 'stderr'))}")
+            continue
+        read = locked if path == "uv.lock" else hooked
+        got, missing = read(text_of(proc), f"{path} at {base[:12]}", tool)
+        found += got
+        why += [missing] if not got else []
+    if not found:
+        fail("; ".join(why))
+    versions = sorted({pin.version for pin in found})
+    where = f"{' and '.join(paths)} at {base[:12]}"
+    if len(versions) > 1:
+        fail(f"{where} pins {tool} at {', '.join(versions)}; this runs one version")
+    if not VERSION.match(versions[0]):
+        fail(f"{where} pins {tool} at {versions[0]!r}, which is not a version")
+    return found[0]._replace(widened=[flags for pin in found for flags in pin.widened])
+
+
+def locked(text: str, where: str, tool: str) -> tuple[list[Pinned], str]:
+    """(each version of `tool` a `uv.lock` pins from a registry, why there is none)."""
     try:
-        data = tomllib.loads(text_of(proc))
+        data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
-        fail(f"uv.lock at {base} is not TOML: {exc}")
+        fail(f"{where} is not TOML: {exc}")
     packages = data.get("package")
     if not isinstance(packages, list):
-        fail(f"uv.lock at {base} has no [[package]] entries")
-    versions = sorted(
-        {
-            str(p["version"])
-            for p in packages
-            if isinstance(p, dict)
-            and normalise(str(p.get("name", ""))) == tool
-            and isinstance(p.get("source"), dict)
-            and "registry" in p["source"]
-            and "version" in p
-        }
-    )
-    if not versions:
-        fail(f"uv.lock at {base[:12]} pins no {tool} from a registry, so this repo does not run it")
-    if len(versions) > 1:
-        fail(f"uv.lock at {base[:12]} pins {tool} at {', '.join(versions)}; this runs one version")
-    if not VERSION.match(versions[0]):
-        fail(f"uv.lock at {base[:12]} pins {tool} at {versions[0]!r}, which is not a version")
-    return versions[0]
+        fail(f"{where} has no [[package]] entries")
+    versions = {
+        str(p["version"])
+        for p in packages
+        if isinstance(p, dict)
+        and normalise(str(p.get("name", ""))) == tool
+        and isinstance(p.get("source"), dict)
+        and "registry" in p["source"]
+        and "version" in p
+    }
+    pins = [Pinned(version, "the version uv.lock pins at the base", []) for version in versions]
+    return pins, f"{where} pins no {tool} from a registry, so this repo does not run it"
+
+
+def hooked(text: str, where: str, tool: str) -> tuple[list[Pinned], str]:
+    """(what each hook repository named for `tool` installs of it, why there is none).
+
+    Only a repository named for the tool is asked, as `ruff-pre-commit` is, because each
+    answer is several calls to GitHub.
+    """
+    try:
+        entries = precommit.entries(text)
+    except precommit.Unparsed as exc:
+        fail(f"{where} could not be read: {exc}")
+    found: list[Pinned] = []
+    why: list[str] = []
+    for pin, block in entries:
+        slug = changelog.github_slug(pin.repo)
+        if slug is None or tool not in re.split(r"[-_.]", slug.partition("/")[2].lower()):
+            continue
+        try:
+            got = precommit.installs(slug, pin.rev)
+        except precommit.Unread as exc:
+            fail(f"what {slug} {pin.version} installs did not come back: {exc}")
+        if normalise(got.name) != tool:
+            why.append(f"{slug} {pin.version} installs {got.name or f'no {tool}: {got.why}'}")
+            continue
+        path = where.partition(" at ")[0]
+        how = f"what {slug} {pin.version} installs, the rev {path} pins at the base"
+        found.append(Pinned(got.version, how, widening(block, where, tool)))
+    return found, "; ".join(why) or f"no hook repository in {where} is named for {tool}"
+
+
+def widening(block: str, where: str, tool: str) -> list[list[str]]:
+    """For each lint hook, the flags in its `args:` that can run a rule the config does not.
+
+    matplotlib, networkx, pandas and xarray each have a ruff hook with its own `--select`.
+    Read from the config alone, its rules are inert in a repo that runs them. A flag in
+    neither table is refused by name, for the same reason.
+    """
+    try:
+        hooks = runners.load(f"repos:\n{block}")["repos"][0].get("hooks") or []
+    except (runners.Unreadable, KeyError, IndexError, TypeError, AttributeError) as exc:
+        fail(f"the hooks' own arguments in {where} could not be read: {exc}")
+    found: list[list[str]] = []
+    for hook in hooks:
+        if not isinstance(hook, dict) or hook.get("id") not in LINTS[tool]:
+            continue
+        name, args = f"the hook {hook['id']} in {where}", hook.get("args") or []
+        if hook.get("entry"):
+            fail(f"{name} has its own `entry:`, so what it runs is not this config alone")
+        flags: list[str] = []
+        while args:
+            word, args = args[0], args[1:]
+            flag, given, _ = word.partition("=")
+            takes_value = {**QUIET, **WIDENS[tool]}.get(flag)
+            if takes_value is None:
+                fail(
+                    f"{name} passes {flag}, which can change which rules run and is not "
+                    "applied here, so a rule that reads as off may be on"
+                )
+            words = [word]
+            if takes_value and not given:
+                words, args = [word, *args[:1]], args[1:]
+            if flag in WIDENS[tool]:
+                flags += words
+        if flags:
+            found.append(flags)
+    return found
 
 
 def materialise(ref: str, dest: Path) -> tuple[int, list[str]]:
@@ -295,10 +437,16 @@ class Count:
     files: set[str] = field(default_factory=set)
     why: str = ""
     said: list[str] = field(default_factory=list)
+    # The hook's flags this run was made under, where the config alone did not report it.
+    flags: str = ""
 
     @property
     def ok(self) -> bool:
         return not self.why
+
+    @property
+    def config(self) -> str:
+        return f"this config, under a hook's {self.flags}," if self.flags else "this config"
 
 
 @dataclass
@@ -315,10 +463,11 @@ class Rule:
 class Tool:
     """One tool at one version, run through `uvx` from the scratch directory."""
 
-    def __init__(self, name: str, version: str, cwd: Path, home: Path) -> None:
-        self.name, self.version, self.cwd = name, version, cwd
+    def __init__(self, name: str, pin: Pinned, cwd: Path, home: Path) -> None:
+        self.name, self.version, self.cwd = name, pin.version, cwd
+        self.widened = pin.widened
         self.env = {**os.environ, "XDG_CONFIG_HOME": str(home), "NO_COLOR": "1"}
-        self.exe = ["uvx", "--quiet", "--no-config", f"{name}@{version}"]
+        self.exe = ["uvx", "--quiet", "--no-config", f"{name}@{pin.version}"]
         self.code_key, self.file_key = FIELDS[name]
 
     def call(self, *args: str) -> subprocess.CompletedProcess[bytes]:
@@ -363,6 +512,17 @@ class Tool:
         if NO_MARKDOWN in err:
             said.insert(0, first_line(err[err.index(NO_MARKDOWN) :]))
         return Count(hits=len(mine), files=files, said=said)
+
+    def here(self, code: str, path: Path) -> Count:
+        """What this repo's own runs report: this config, then under each hook's flags."""
+        got = self.count(code, [*self.configured(), str(path)])
+        for flags in self.widened:
+            if got.hits or not got.ok:
+                break
+            got = self.count(code, [*self.configured(), *flags, str(path)])
+            if got.hits or not got.ok:
+                got.flags = " ".join(flags)
+        return got
 
     def files_read(self, tree: Path) -> tuple[int | None, str]:
         """How many files this config's run reads over the tree, by the tool's own count."""
@@ -462,7 +622,7 @@ def reading(
             return UNDERIVABLE, f"the {label} run could not run: {c.why}"
     if configured.hits:
         return LIVE, (
-            f"this config runs {code}: it reports {configured.hits} in "
+            f"{configured.config} runs {code}: it reports {configured.hits} in "
             f"{len(configured.files)} of {total} file(s)"
         )
     read = given and control.hits > 0 and state.ok and vouch.ok and vouch.hits > 0
@@ -470,7 +630,7 @@ def reading(
         # The tree is the control: the rule fires on it under this config when named.
         if read and state.hits:
             return LIVE, (
-                f"this config runs {code} at the tree's root, and not over the "
+                f"{state.config} runs {code} at the tree's root, and not over the "
                 f"{len(forced.files)} file(s) that carry it: a config below the root, or "
                 "per-file settings, differ"
             )
@@ -494,7 +654,7 @@ def reading(
             f"input under this config ({vouch.why or 'silent'}), and the tree carries none"
         )
     if state.hits:
-        return LIVE, f"this config runs {code}; the tree carries none of it today"
+        return LIVE, f"{state.config} runs {code}; the tree carries none of it today"
     return INERT, (
         f"this config does not run {code}, and forced on the tree carries none of it either"
     )
@@ -537,7 +697,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Phase 2's rule check, over the PR at its ref")
     parser.add_argument("--scratch", required=True, help="$SCRATCH from the Phase 0 handoff")
     parser.add_argument("--ref", required=True, help="the PR's ref, pr-<N>")
-    parser.add_argument("--base", required=True, help="$BASE_SHA: uv.lock's pin is read here")
+    parser.add_argument("--base", required=True, help="$BASE_SHA: the tool's pin is read here")
     parser.add_argument("--tool", required=True, choices=TOOLS)
     parser.add_argument(
         "--check",
@@ -552,7 +712,8 @@ def main() -> int:
     if not scratch.is_dir():
         fail(f"{scratch} does not exist -- re-derive $SCRATCH, or Phase 0 never ran")
     checks = parse_checks(args.check)
-    version = pinned(args.base, args.tool)
+    pin = pinned(args.base, args.ref, args.tool)
+    version = pin.version
 
     stem = re.sub(r"[^A-Za-z0-9._-]+", "-", args.ref)
     tree = scratch / f"{stem}-rulecheck"
@@ -564,17 +725,16 @@ def main() -> int:
             shutil.rmtree(where)
         where.mkdir(parents=True)
 
-    tool = Tool(args.tool, version, scratch, home)
+    tool = Tool(args.tool, pin, scratch, home)
     said = tool.call("--version")
     if said.returncode != 0 or version not in text_of(said).split():
         why = first_line(text_of(said, "stderr")) or first_line(text_of(said))
         fail(f"`{' '.join(tool.exe)} --version` did not answer {version}: {why}")
 
     head = run(["git", "rev-parse", "--short=12", args.ref])
-    print(
-        f"rulecheck: {args.tool} {version}, the version uv.lock pins at the base "
-        f"{args.base[:12]} (never the PR's)"
-    )
+    print(f"rulecheck: {args.tool} {version}, {pin.how} {args.base[:12]} (never the PR's)")
+    for words in pin.widened:
+        print(f"  a hook passes {' '.join(words)}, so this config is run under it too")
     print(f"  tree: {args.ref} at {text_of(head).strip() or '?'}, {written} regular file(s)")
     print(f"        -> {tree}")
     for line in skipped[:MAX_SHOWN]:
@@ -614,7 +774,7 @@ def main() -> int:
         if refused:
             configured = forced = off
         else:
-            configured = tool.count(canonical, [*tool.configured(), str(tree)])
+            configured = tool.here(canonical, tree)
             forced = tool.count(canonical, [*tool.configured(), *named, str(tree)])
         first = state = vouch = Count(why="not run: no input given")
         here = controls / canonical
@@ -654,7 +814,7 @@ def main() -> int:
                     rooted = rooted.with_name(f"_{rooted.name}")
                 shutil.copyfile(control, rooted)
                 try:
-                    state = tool.count(canonical, [*tool.configured(), str(rooted)])
+                    state = tool.here(canonical, rooted)
                     vouch = tool.count(canonical, [*tool.configured(), *named, str(rooted)])
                 finally:
                     rooted.unlink()
