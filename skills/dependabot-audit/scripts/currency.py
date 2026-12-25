@@ -113,15 +113,6 @@ SHA = re.compile(r"^[0-9a-f]{40}$")
 # it a pre-release, and the bot proposes none.
 TAG_VERSION = re.compile(r"^[vV]?(\d+(?:\.\d+){0,3})$")
 
-# Every tag of a repository, with the date git gives it: an annotated tag's own, else
-# its commit's. In no order that helps: a backport is tagged after a later line.
-TAG_DATES = (
-    "query($o:String!,$n:String!,$endCursor:String){repository(owner:$o,name:$n){"
-    'refs(refPrefix:"refs/tags/",first:100,after:$endCursor){'
-    "pageInfo{hasNextPage endCursor} nodes{name target{"
-    "... on Tag{tagger{date}} ... on Commit{committedDate}}}}}}"
-)
-
 # The row is the plain gap's. A Security entry or a fix-mode fix outranks it, and
 # changelog.py names those, so the condition is printed with the row, not after it.
 UNLESS = "  row, unless the gap carries a Security entry or a fix-mode fix: "
@@ -362,26 +353,21 @@ def written_as(version: str) -> tuple[str, int]:
     return version.rstrip("0123456789."), version.count(".")
 
 
-def hook_tags(slug: str) -> list[Release]:
-    """Every final version tag, dated as the bot dates it: its release, else the tag."""
-    owner, _, name = slug.partition("/")
-    out = _gh(
-        [
-            "api", "graphql", "--paginate", "-f", f"query={TAG_DATES}",
-            "-f", f"o={owner}", "-f", f"n={name}", "--jq",
-            ".data.repository.refs.nodes[] | "
-            '[.name, (.target.tagger.date // .target.committedDate // "")] | @tsv',
-        ]
-    )  # fmt: skip
-    if out is None:
+def hook_tags(slug: str, above: str = "") -> list[Release]:
+    """Every final version tag, or those numbered above one, dated as the bot dates it:
+    its release's `published_at`, else the tag's own."""
+    names = changelog.tag_names(slug)
+    floor = numbers_of(above) or ()
+    tags = [tag for tag in names if (numbers_of(tag) or ()) > floor]
+    dates = changelog.tag_dates(slug, tags)
+    if not names or dates is None:
         raise Unreadable(f"the tags of {slug} could not be listed")
-    releases = {tag: (stamp, flagged) for tag, stamp, flagged in published(slug)}
+    releases = {tag: (stamp, flagged) for tag, stamp, flagged in published(slug)} if tags else {}
     found = []
-    for line in out.splitlines():
-        tag, _, stamp = line.partition("\t")
+    for tag in tags:
         released, flagged = releases.get(tag, ("", False))
-        if numbers_of(tag) and not flagged:
-            found.append(Release(tag, when(released or stamp.strip()), None, False))
+        if not flagged:
+            found.append(Release(tag, when(released or dates.get(tag, "")), None, False))
     return found
 
 
@@ -547,7 +533,7 @@ def report_hooks(
             for pin in added:
                 if numbers_of(pin.version) is None:
                     raise Unreadable(f"the pin claims {pin.version!r}, which names no version")
-            tags = hook_tags(slug)
+            tags = hook_tags(slug, proposed.version)
         except Unreadable as exc:
             trailing += 1
             print(f"\n{head}: UNDERIVABLE -- {exc}")
@@ -556,8 +542,7 @@ def report_hooks(
         for tag in tags:
             key = numbers_of(tag.version) or ()
             # A moving `v1` beside `v1.0.0` is one version, named the way the pin is.
-            mine = written_as(tag.version) == written_as(proposed.version)
-            if key > (numbers_of(proposed.version) or ()) and (mine or key not in above):
+            if key not in above or written_as(tag.version) == written_as(proposed.version):
                 above[key] = tag
         gap = [above[key] for key in sorted(above)]
         if len(added) > 1:

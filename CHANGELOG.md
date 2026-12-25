@@ -63,6 +63,28 @@ YAML reader on the 38 configs that one can read, and reads the other two.
 so a rate limit on the hooks file at both revs ended in `RESULT: CLEAN` at exit 0. It
 exits 2 now.
 
+### Every version a bump spans is read, released or not (#212)
+
+mypy publishes no releases, so on #205's 2.3.1 → 2.4.1 `changelog.py` looked for 2.4.1's
+section alone. It printed `1 section(s) for the versions in the gap`, and the 284 lines on
+2.4.0, the feature release, never reached the evidence file.
+
+The versions come from the repository's tags now: numbered above `--from` and up to `--to`,
+and tagged no later than `--to`. The date keeps out a line that is still patched. By number
+alone, Django 4.2.8 → 5.0 would count 22 backports that 5.0 does not hold. The names are
+one call, and a gap of one version, the usual bump, needs no dates.
+
+- **Each version is asked for, and one with no section is named with where its text is**:
+  rung 1's release notes, a section written after the tag, or the commit range alone.
+- **Rung 1 dropped notes the same way.** Where either end of the bump was tagged and never
+  released it read `--to`'s notes or none, so numpy 1.26.3 → 1.26.5 said `0 release(s) in
+  the gap` over 1.26.4's. Of 36 projects, 14 have tagged a version without releasing it.
+- **A section only the default branch has is no longer said to DIFFER** from one at the tag
+  that is not there, as mypy 2.3.1's was.
+
+Over the 40 ranges this repository's and `fpga-board-sim`'s PRs print, the evidence keeps
+every block it had and gains four mypy sections.
+
 ## [0.63.0] — 2026-12-25
 
 An audit whose PR moved underneath it could not finish as instructed. Phase 7 re-checks

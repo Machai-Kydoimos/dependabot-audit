@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import io
 import pathlib
+import re
 import subprocess
 import sys
 import unittest
@@ -482,6 +483,8 @@ class World:
         # Tags GitHub's release list flags as pre-releases, whatever their names say.
         self.flagged: set[str] = set()
         self.tags: dict[str, list[tuple[str, str]]] = {}
+        # Repositories whose tags are listed and whose tag dates do not come back.
+        self.undated: set[str] = set()
         # A hook repository's files: {(slug, path, rev): text}.
         self.hooks: dict[tuple[str, str, str], str] = {}
         # Files of a hook repository whose read fails, rather than finding nothing.
@@ -492,11 +495,15 @@ class World:
         joined = " ".join(args)
         if "/pulls/" in joined:
             return None if self.pr[0] == "" else f"{self.pr[0]}\t{self.pr[1]}\n"
+        for slug, tags in self.tags.items():
+            if f"repos/{slug}/git/matching-refs/tags/" in joined:
+                return "".join(f"refs/tags/{tag}\n" for tag, _ in tags)
         if "graphql" in args:
             slug = "/".join(a[2:] for a in args if a.startswith(("o=", "n=")))
-            if slug not in self.tags:
+            if slug in self.undated:
                 return None
-            return "".join(f"{tag}\t{stamp}\n" for tag, stamp in self.tags[slug])
+            asked = set(re.findall(r'"refs/tags/([^"]+)"', joined))
+            return "".join(f"{tag}\t{at}\n" for tag, at in self.tags[slug] if tag in asked)
         for slug, rows in self.releases.items():
             if f"repos/{slug}/releases" in joined:
                 return "".join(
@@ -553,6 +560,7 @@ class Harness(unittest.TestCase):
         out = io.StringIO()
         with (
             mock.patch("currency._gh", world.gh),
+            mock.patch("changelog._gh", world.gh),
             mock.patch("currency._git", world.git),
             mock.patch("currency._json_url", world.json_url),
             mock.patch("precommit._gh", world.hook_file),
@@ -955,6 +963,12 @@ class TestAHookThatCannotBeReadIsNotCurrent(Harness):
     def test_a_tag_list_that_failed(self) -> None:
         world = self.pr_206()
         del world.tags[RUFF_HOOK]
+        self.assertIn(f"UNDERIVABLE -- the tags of {RUFF_HOOK}", self.refused(world))
+
+    def test_tag_dates_that_failed(self) -> None:
+        """The names come in one call and the dates in another."""
+        world = self.pr_206()
+        world.undated.add(RUFF_HOOK)
         self.assertIn(f"UNDERIVABLE -- the tags of {RUFF_HOOK}", self.refused(world))
 
     def test_a_release_list_that_failed(self) -> None:
