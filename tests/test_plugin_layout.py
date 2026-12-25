@@ -332,8 +332,9 @@ class TestTheCorpusIsFrozen(unittest.TestCase):
     # never ran in Phase 6's label table. Both numbers are the 0.63.0 corpus.
     # v0.64.0, 2026-12-25 — `pre-commit.md` § Phase 1's diff reaches the root (#194),
     # paid for by the comment above it. § Phase 2's two hand steps moved into
-    # `currency.py` (#195). Both numbers are the 0.64.0 corpus.
-    BUDGET: ClassVar[dict[str, int]] = {"SKILL.md": 117_649, "references": 123_215}
+    # `currency.py` (#195), and 143 of the bytes they left name `rulecheck.py` there
+    # (#213). Both numbers are the 0.64.0 corpus.
+    BUDGET: ClassVar[dict[str, int]] = {"SKILL.md": 117_649, "references": 123_358}
 
     def test_the_skill_does_not_grow(self) -> None:
         size = (SKILLS / "SKILL.md").stat().st_size

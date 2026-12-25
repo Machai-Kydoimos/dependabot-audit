@@ -128,8 +128,9 @@ for r in <currency.py's changelog.py ranges, adopted and gap>; do set -- $r
 done
 ```
 
-`uv-lock.md` § Phase 2 says how to read what it prints and when to add
-`--write-mode`. Both hold here unchanged.
+`uv-lock.md` § Phase 2 says how to read what it prints, when to add `--write-mode`,
+and how `rulecheck.py` settles a rule it names. All three hold here unchanged: the
+tool that runs is the one the `rev:` installs **at the base**, under the hook's `args:`.
 
 **A tag that looks like a version is making a claim.** `precommit.py` compares it
 against the packaging pin and reports a disagreement as a finding, because a

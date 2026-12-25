@@ -24,12 +24,13 @@ import contextlib
 import io
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, ClassVar
 from unittest import mock
 
 sys.path.insert(
@@ -51,6 +52,39 @@ def lock(**pins: str) -> str:
             'source = { registry = "https://pypi.org/simple" }\n'
         )
     return body
+
+
+CONFIG = ".pre-commit-config.yaml"
+RUFF_HOOK, MYPY_HOOK = "astral-sh/ruff-pre-commit", "pre-commit/mirrors-mypy"
+
+
+def hooks(ruff: str = "v0.16.9", lint: str = "args: [--fix]", more: str = "") -> str:
+    """This repository's own config at #206's base, with the linter's keys as `lint`."""
+    return f"""\
+# The pinned `rev:`s are the single source of truth for tool versions.
+repos:
+  - repo: https://github.com/{RUFF_HOOK}
+    rev: {ruff}
+    hooks:
+      # Lint before format, per Astral's ordering guidance.
+      - id: ruff-check
+        {lint}
+      - id: ruff-format
+        exclude: ^integration/fixtures/
+{more}
+  - repo: https://github.com/{MYPY_HOOK}
+    rev: v2.3.1
+    hooks:
+      - id: mypy
+        args: []
+
+  - repo: local
+    hooks:
+      - id: unittest
+        name: unittest (stdlib, no network)
+        entry: python3 -m unittest discover -s tests
+        language: system
+"""
 
 
 # The tree at the PR's ref: a config, two files the tool reads, a symlink and a
@@ -111,6 +145,8 @@ class Fake:
         tool: Tool | None = None,
         locks: dict[str, str] | None = None,
         tree: list[tuple[str, str, str, str]] | None = None,
+        configs: dict[tuple[str, str], str] | None = None,
+        changed: list[str] | None = None,
     ) -> None:
         self.name = name
         self.tool = tool or Tool()
@@ -120,6 +156,17 @@ class Fake:
             else locks
         )
         self.tree = TREE if tree is None else tree
+        # {(ref, path): a pre-commit config}, and the paths the PR changes.
+        self.configs = configs or {}
+        self.changed = ["uv.lock"] if changed is None else changed
+        # {(hook repository, rev): the package its packaging pins}, and what was asked.
+        self.packages = {
+            (RUFF_HOOK, "v0.16.9"): "ruff==0.16.9",
+            (RUFF_HOOK, "v0.17.6"): "ruff==0.17.6",
+            (MYPY_HOOK, "v2.3.1"): "mypy==2.3.1",
+        }
+        self.hook_reads: list[tuple[str, str]] = []
+        self.hooks_unread = False
         self.calls: list[dict[str, Any]] = []
         # For each run over the tree, the control files it could have scanned.
         self.tree_saw: list[list[str]] = []
@@ -161,7 +208,13 @@ class Fake:
             ref, _, path = rest[1].partition(":")
             if ref in self.locks and path == "uv.lock":
                 return self.done(argv, 0, self.locks[ref])
+            if (ref, path) in self.configs:
+                return self.done(argv, 0, self.configs[ref, path])
             return self.done(argv, 128, err=f"fatal: invalid object name '{ref}'.\n")
+        if rest[0] == "diff":
+            if rest != ["diff", "--name-only", "-z", BASE, PR]:
+                return self.done(argv, 128, err="fatal: bad object\n")
+            return self.done(argv, 0, "".join(f"{path}\0" for path in self.changed))
         if rest[0] == "ls-tree":
             if rest[-1] != PR:
                 return self.done(argv, 128, err="fatal: not a tree object\n")
@@ -180,6 +233,19 @@ class Fake:
         if rest[0] == "rev-parse":
             return self.done(argv, 0, "4f01a2ccb41d\n")
         raise AssertionError(f"unexpected git call {argv}")
+
+    def hook_file(self, args: list[str]) -> tuple[int, str]:
+        """`precommit._gh`: a file of a hook repository at a rev, or a 404."""
+        found = re.search(r"repos/([^/]+/[^/]+)/contents/([^?]+)\?ref=(\S+)", " ".join(args))
+        assert found, args
+        slug, path, rev = found.groups()
+        self.hook_reads.append((slug, rev))
+        if self.hooks_unread:
+            return 1, "API rate limit exceeded"
+        pin = self.packages.get((slug, rev))
+        if pin is None or path != "pyproject.toml":
+            return 1, '{"message":"Not Found","status":"404"}'
+        return 0, f'[project]\nname = "hook"\nversion = "0"\ndependencies = ["{pin}"]\n'
 
     def uvx(self, argv: list[str]) -> Any:
         assert argv[1:3] == ["--quiet", "--no-config"], argv
@@ -205,7 +271,7 @@ class Fake:
         return self.done(argv, 0, json.dumps(info))
 
     def check(self, argv: list[str], args: list[str]) -> Any:
-        valued = {"--output-format", "--select", "--enable", "--color"}
+        valued = {"--output-format", "--select", "--extend-select", "--enable", "--color"}
         plain = [
             a for i, a in enumerate(args) if not a.startswith("-") and args[i - 1] not in valued
         ]
@@ -213,7 +279,14 @@ class Fake:
         path = pathlib.Path(plain[0])
         isolated = "--isolated" in args or "--no-config" in args
         flag = "--select" if self.name == "ruff" else "--enable"
-        named = args[args.index(flag) + 1] if flag in args else None
+        # Several selections add up, each a code or a prefix of one, as ruff reads them.
+        chosen = [
+            code
+            for i, a in enumerate(args)
+            if a == flag or a.startswith(f"{flag}=")
+            for code in (a.partition("=")[2] or args[i + 1]).split(",")
+        ]
+        named = {rule for rule in self.tool.rules if rule.startswith(tuple(chosen))}
         preview = "--preview" in args or (not isolated and self.tool.config_preview)
         out_json = "--output-format" in args
         key, file_key = rulecheck.FIELDS[self.name]
@@ -222,19 +295,20 @@ class Fake:
         found: list[dict[str, str]] = []
         if path.is_dir():
             self.tree_saw.append(sorted(p.name for p in path.rglob("rulecheck-control-*")))
-            running = {named} if named else self.tool.config_runs
+            running = named if chosen else self.tool.config_runs
             for code in sorted(running):
                 found += [{key: code, file_key: f} for f in self.tool.tree.get(code, [])]
         else:
             text = path.read_text(encoding="utf-8")
             unnamed = self.tool.defaults if isolated else self.tool.config_runs
-            for code in sorted({named} if named else unnamed):
+            for code in sorted(named if chosen else unnamed):
                 gated = self.tool.rules.get(code, {}).get("preview") and not preview
                 if f"VIOLATES {code}" in text and not gated:
                     found.append({key: code, file_key: str(path)})
         err = ""
-        if named and self.tool.rules.get(named, {}).get("preview") and not preview:
-            err = f"warning: Selection `{named}` has no effect because preview is not enabled.\n"
+        for code in sorted(named):
+            if self.tool.rules[code].get("preview") and not preview:
+                err = f"warning: Selection `{code}` has no effect because preview is not enabled.\n"
         if not out_json:
             touched = len({f[file_key] for f in found})
             line = (
@@ -279,6 +353,7 @@ class Harness(unittest.TestCase):
             out, err = io.StringIO(), io.StringIO()
             with (
                 mock.patch("rulecheck.run", fake),
+                mock.patch("precommit._gh", fake.hook_file),
                 mock.patch.object(sys, "argv", argv),
                 contextlib.redirect_stdout(out),
                 contextlib.redirect_stderr(err),
@@ -320,12 +395,206 @@ class TestTheToolIsTheBasesPinNeverThePrs(Harness):
         self.assertIn("pins no rumdl from a registry", err)
         self.assertFalse([c for c in fake.calls if c["argv"][0] == "uvx"])
 
+    def test_a_pin_that_is_not_a_version_reaches_no_command_line(self) -> None:
+        fake = Fake(locks={BASE: lock(rumdl="0.2.72 --from evil")})
+        code, _, err = self.go(fake)
+        self.assertEqual(code, 2)
+        self.assertIn("which is not a version", err)
+        self.assertFalse([c for c in fake.calls if c["argv"][0] == "uvx"])
+
     def test_two_pins_under_markers_are_refused(self) -> None:
         twice = lock(rumdl="0.2.72") + lock(rumdl="0.2.60").split("\n", 2)[2]
         fake = Fake(locks={BASE: twice})
         code, _, err = self.go(fake)
         self.assertEqual(code, 2)
         self.assertIn("pins rumdl at 0.2.60, 0.2.72", err)
+
+
+class TestAHookPinsTheToolToo(Harness):
+    """#213. This repository has no lockfile: its ruff is the `rev:` of a hook. On #206
+    `changelog.py` named nine rules and printed the rulecheck.py call that answers for
+    them, which exited 2 on `cannot read uv.lock`. The audit ran the probes by hand."""
+
+    RULES: ClassVar[dict[str, dict[str, Any]]] = {"B014": {}, "PIE804": {}, "PERF401": {}}
+
+    def pr_206(self, config: str | None = None, **over: Any) -> Fake:
+        """The base pins v0.16.9 and the PR moves it to v0.17.6; B014 runs, PIE804 not."""
+        tool = Tool(rules=self.RULES, config_runs={"B014"}, tree={"PIE804": ["a.py"]})
+        base = hooks() if config is None else config
+        configs = {(BASE, CONFIG): base, (PR, CONFIG): hooks("v0.17.6")}
+        fake = {"locks": {}, "configs": configs, "changed": [CONFIG], **over}
+        return Fake(name="ruff", tool=tool, **fake)
+
+    B014: ClassVar[dict[str, str]] = {"B014": "VIOLATES B014\n"}
+
+    def test_206_runs_what_the_rev_installs_at_the_base(self) -> None:
+        fake = self.pr_206()
+        code, out, err = self.go(fake, {**self.B014, "PIE804": None})
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(
+            {c["argv"][3] for c in fake.calls if c["argv"][0] == "uvx"}, {"ruff@0.16.9"}
+        )
+        self.assertIn(
+            f"ruff 0.16.9, what {RUFF_HOOK} v0.16.9 installs, the rev {CONFIG} pins at the base",
+            out,
+        )
+        self.assertIn("B014: LIVE HERE", out)
+        self.assertIn("PIE804: INERT HERE", out)
+
+    def test_the_prs_config_and_the_rev_it_proposes_are_never_read(self) -> None:
+        """Either would let the PR choose what runs here."""
+        fake = self.pr_206()
+        self.go(fake, self.B014)
+        shown = [c["argv"][2] for c in fake.calls if c["argv"][:2] == ["git", "show"]]
+        self.assertEqual(shown, [f"{BASE}:{CONFIG}"])
+        self.assertEqual({rev for _, rev in fake.hook_reads}, {"v0.16.9"})
+        self.assertEqual({slug for slug, _ in fake.hook_reads}, {RUFF_HOOK}, "mypy's is not asked")
+
+    def test_the_file_the_pr_moves_says_which_pin(self) -> None:
+        """A repository can pin ruff in both, and the two can differ."""
+        for changed, version in (([CONFIG], "0.16.9"), (["uv.lock"], "0.16.7")):
+            with self.subTest(changed=changed):
+                fake = self.pr_206(locks={BASE: lock(ruff="0.16.7")}, changed=changed)
+                _, out, err = self.go(fake, self.B014)
+                self.assertIn(f"rulecheck: ruff {version},", out, err)
+
+    def test_a_pr_that_moves_both_apart_is_refused(self) -> None:
+        fake = self.pr_206(locks={BASE: lock(ruff="0.16.7")}, changed=[CONFIG, "uv.lock"])
+        code, _, err = self.go(fake, self.B014)
+        self.assertEqual(code, 2)
+        self.assertIn("pins ruff at 0.16.7, 0.16.9", err)
+
+    def test_a_lockfile_that_lacks_the_tool_does_not_hide_the_hook(self) -> None:
+        fake = self.pr_206(locks={BASE: lock(rumdl="0.2.72")}, changed=["uv.lock", CONFIG])
+        _, out, err = self.go(fake, self.B014)
+        self.assertIn("rulecheck: ruff 0.16.9,", out, err)
+
+    def test_a_config_that_pins_no_such_tool_is_refused(self) -> None:
+        fake = self.pr_206(hooks().replace(RUFF_HOOK, "psf/black"))
+        code, _, err = self.go(fake, self.B014)
+        self.assertEqual(code, 2)
+        self.assertIn(f"no hook repository in {CONFIG}", err)
+        self.assertFalse([c for c in fake.calls if c["argv"][0] == "uvx"])
+
+    def test_a_config_below_the_root_is_read(self) -> None:
+        nested = f"tools/{CONFIG}"
+        fake = self.pr_206(configs={(BASE, nested): hooks()}, changed=[nested])
+        _, out, err = self.go(fake, self.B014)
+        self.assertIn(f"the rev {nested} pins at the base", out, err)
+
+    def test_a_repository_named_for_the_tool_that_installs_another(self) -> None:
+        fake = self.pr_206()
+        fake.packages[RUFF_HOOK, "v0.16.9"] = "ruff-lsp==0.0.62"
+        code, _, err = self.go(fake, self.B014)
+        self.assertEqual(code, 2)
+        self.assertIn(f"{RUFF_HOOK} v0.16.9 installs ruff-lsp", err)
+        self.assertFalse([c for c in fake.calls if c["argv"][0] == "uvx"])
+
+    def test_two_revs_that_install_two_versions_are_refused(self) -> None:
+        more = f"  - repo: https://github.com/{RUFF_HOOK}\n    rev: v0.17.6\n    hooks: []\n"
+        code, _, err = self.go(self.pr_206(hooks(more=more)), self.B014)
+        self.assertEqual(code, 2)
+        self.assertIn("pins ruff at 0.16.9, 0.17.6", err)
+
+    def test_packaging_that_did_not_come_back_is_said(self) -> None:
+        fake = self.pr_206()
+        fake.hooks_unread = True
+        code, _, err = self.go(fake, self.B014)
+        self.assertEqual(code, 2)
+        self.assertIn("did not come back", err)
+
+    def test_a_config_the_reader_refuses_is_said(self) -> None:
+        code, _, err = self.go(self.pr_206("repos: [{repo: local}]\n"), self.B014)
+        self.assertEqual(code, 2)
+        self.assertIn(f"{CONFIG} at {BASE[:12]} could not be read", err)
+
+    def test_an_anchor_on_another_hook_is_not_in_the_way(self) -> None:
+        """pandas and packaging put one on a hook's dependencies, and the whole-file
+        reader refuses the file for it."""
+        config = hooks().replace("        args: []\n", "        additional_dependencies: &d [x]\n")
+        code, out, err = self.go(self.pr_206(config), self.B014)
+        self.assertEqual(code, 1, out + err)
+
+
+class TestAHooksOwnArgumentsCanRunARule(Harness):
+    """#213. A second hook with its own `--select` runs rules the config leaves off, as
+    matplotlib, networkx and xarray each have. Read from the config alone they are
+    inert here, about rules a hook runs."""
+
+    def go_with(self, lint: str, rule: str = "PERF401", **tool: Any) -> tuple[int, str, str, Fake]:
+        model = {"rules": {"B014": {}, "PERF401": {}}, "config_runs": {"B014"}, **tool}
+        model.setdefault("tree", {rule: ["a.py"]})
+        fake = Fake(
+            name="ruff", tool=Tool(**model), locks={}, changed=[CONFIG],
+            configs={(BASE, CONFIG): hooks(lint=lint)},
+        )  # fmt: skip
+        return (*self.go(fake, {rule: None}), fake)
+
+    def test_a_rule_only_the_hook_selects_is_live(self) -> None:
+        for lint in ("args: [--select=PERF]", "args: [--fix, --select, 'I,PERF']"):
+            with self.subTest(lint=lint):
+                code, out, err, _ = self.go_with(lint)
+                self.assertEqual(code, 1, out + err)
+                self.assertIn("PERF401: LIVE HERE -- this config, under a hook's --select", out)
+
+    def test_a_second_hook_is_read_as_well_as_the_first(self) -> None:
+        """networkx: the plain hook, then one under `--select=PERF`."""
+        lint = "args: [--fix]\n      - id: ruff\n        args: [--select=PERF]"
+        self.assertEqual(self.go_with(lint)[0], 1)
+
+    def test_a_rule_the_hook_does_not_select_is_still_inert(self) -> None:
+        code, out, err, _ = self.go_with("args: [--select=I001]")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("PERF401: INERT HERE", out)
+
+    def test_a_rule_the_config_runs_is_live_whatever_the_hook_selects(self) -> None:
+        """CI can run the linter without the hook's arguments."""
+        self.assertEqual(self.go_with("args: [--select=I001]", "B014")[0], 1)
+
+    def test_a_flag_that_only_writes_reports_or_narrows_is_passed_to_no_run(self) -> None:
+        for flags in (
+            ["--fix", "--exit-non-zero-on-fix", "--show-fixes", "--unsafe-fixes"],
+            ["--output-format=full", "--ignore", "PERF401", "--exclude=docs"],
+        ):
+            with self.subTest(flags=flags):
+                code, out, err, fake = self.go_with(f"args: [{', '.join(flags)}]")
+                self.assertEqual(code, 0, out + err)
+                words = {word for args in fake.checks() for word in args}
+                self.assertEqual({f for f in flags if f.startswith("--")} & words, set())
+                self.assertNotIn("a hook passes", out)
+
+    def test_the_forced_run_never_carries_the_hooks_flags(self) -> None:
+        """`--ignore=X --select X` is silent in ruff, and silence there reads as a tree
+        that carries none of the rule."""
+        *_, fake = self.go_with("args: [--select=I001]")
+        forced = [a for a in fake.checks() if "PERF401" in a]
+        self.assertTrue(forced)
+        self.assertFalse([a for a in forced if "--select=I001" in a])
+
+    def test_a_flag_it_cannot_apply_is_refused_by_name(self) -> None:
+        for flag in ("--config=tools/ruff.toml", "--isolated", "--target-version=py39", "src/"):
+            with self.subTest(flag=flag):
+                code, _, err, fake = self.go_with(f"args: [--fix, {flag}]")
+                self.assertEqual(code, 2)
+                self.assertIn(f"passes {flag.partition('=')[0]}", err)
+                self.assertFalse([c for c in fake.calls if c["argv"][0] == "uvx"])
+
+    def test_a_hook_with_its_own_entry_is_refused(self) -> None:
+        code, _, err, _ = self.go_with("entry: ruff check --select=PERF")
+        self.assertEqual(code, 2)
+        self.assertIn("its own `entry:`", err)
+
+    def test_the_formatters_arguments_are_not_the_linters(self) -> None:
+        lint = "args: [--fix]\n      - id: ruff-format\n        args: [--config=x.toml]"
+        code, out, err, _ = self.go_with(lint)
+        self.assertEqual(code, 0, out + err)
+
+    def test_an_input_is_read_under_the_hooks_flags_too(self) -> None:
+        """The tree carries none, so the input decides."""
+        page = "```python\nVIOLATES PERF401\n```\n"
+        code, out, err, _ = self.go_with("args: [--select=PERF]", tree={}, pages={"PERF401": page})
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("under a hook's --select=PERF, runs PERF401; the tree carries none", out)
 
 
 class TestItReadsThePrAtItsRefNeverTheCheckout(Harness):
@@ -376,7 +645,7 @@ class TestItReadsThePrAtItsRefNeverTheCheckout(Harness):
         )
         code, out, err = self.go(fake)
         self.assertEqual(code, 2)
-        self.assertIn("cannot list the tree at pr-1", err)
+        self.assertIn("cannot list what pr-1 changes", err)
         self.assertNotIn("RESULT", out)
 
 

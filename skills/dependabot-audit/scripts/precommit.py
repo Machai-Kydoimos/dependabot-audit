@@ -23,9 +23,9 @@ any way a changelog reports, and no per-package view of `ruff` could have surfac
 it -- the defect lived entirely in the wrapper. That bump went red in CI on this
 repo, and the cause was one word in a list.
 
-`pins` and `installs` answer the first two for `currency.py`, over the audited
-repository's own config: which hook repositories it pins, and the one PyPI package
-each installs (#195).
+`pins` and `installs` answer the first two for `currency.py` and `rulecheck.py`, over
+the audited repository's own config: which hook repositories it pins, and the one PyPI
+package each installs (#195, #213).
 
 Not a lockfile procedure with the names changed. There is no artifact hash here
 and this script does not pretend otherwise: `pin` reports immutability, never
@@ -353,7 +353,12 @@ def _specs(source: str, raw: list[str]) -> dict[str, Any]:
 
 
 def pins(text: str) -> list[Pin]:
-    """Every remote hook repository a `.pre-commit-config.yaml` pins, in file order.
+    """Every remote hook repository a `.pre-commit-config.yaml` pins, in file order."""
+    return [pin for pin, _ in entries(text)]
+
+
+def entries(text: str) -> list[tuple[Pin, str]]:
+    """Each remote hook repository a `.pre-commit-config.yaml` pins, and its own lines.
 
     It reads each item's own `repo:` and `rev:` and nothing below them, so a config
     whose hooks use YAML a small parser cannot follow still answers: of 40 public
@@ -362,6 +367,7 @@ def pins(text: str) -> list[Pin]:
     reads as a hook that did not move.
     """
     items: list[dict[str, tuple[str, str]]] = []
+    blocks: list[list[str]] = []
     inside = seen = False
     dash = column = -1
     for number, raw in enumerate(text.splitlines(), 1):
@@ -379,9 +385,14 @@ def pins(text: str) -> list[Pin]:
             continue
         if not inside:
             continue
-        if entry and dash in (-1, indent):
-            dash = indent
+        opens = entry and dash in (-1, indent)
+        if opens:
             items.append({})
+            blocks.append([])
+        if blocks:
+            blocks[-1].append(raw)
+        if opens:
+            dash = indent
             after = body[1:].lstrip()
             column = indent + len(body) - len(after) if after else -1
             if not after:
@@ -404,7 +415,7 @@ def pins(text: str) -> list[Pin]:
         raise Unparsed("it has no `repos:` list at the top level")
 
     found = []
-    for number, item in enumerate(items, 1):
+    for number, (item, block) in enumerate(zip(items, blocks, strict=True), 1):
         if "repo" not in item:
             raise Unparsed(f"item {number} under `repos:` has no `repo:` of its own")
         repo = item["repo"][0]
@@ -413,7 +424,8 @@ def pins(text: str) -> list[Pin]:
         if "rev" not in item:
             raise Unparsed(f"{repo} has no `rev:` of its own")
         rev, comment = item["rev"]
-        found.append(Pin(repo, rev, comment if SHA.match(rev) and comment else rev))
+        pin = Pin(repo, rev, comment if SHA.match(rev) and comment else rev)
+        found.append((pin, "\n".join(block) + "\n"))
     return found
 
 

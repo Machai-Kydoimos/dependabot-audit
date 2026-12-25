@@ -85,6 +85,27 @@ one call, and a gap of one version, the usual bump, needs no dates.
 Over the 40 ranges this repository's and `fpga-board-sim`'s PRs print, the evidence keeps
 every block it had and gains four mypy sections.
 
+### A rule is checked where a hook pins the tool (#213)
+
+On #206 `changelog.py` named nine rules with fix-mode entries and printed the
+`rulecheck.py` call that says which of them this repo runs. That exited 2 on `cannot read
+uv.lock`, because this repository's ruff is the `rev:` of a hook. The audit ran the probes
+by hand, and B014, whose fix can drop an exception from a handler, decided how urgent the
+follow-up was.
+
+- **The version comes from the file the PR moves, always at the base**: `uv.lock`, or what
+  the hook repository installs at the config's `rev:`. A repository can pin ruff in both,
+  and a PR that moves both apart is refused.
+- **A hook's own flags count.** Of 25 lint hooks in 40 public configs, 4 pass their own
+  `--select`, and read from the config alone their rules would be reported inert in a
+  repository that runs them. The config is run under those flags as well. A flag that only
+  writes, reports or narrows is ignored, and any other is refused by name.
+
+On #206 it answers seven of the nine rules unaided. For B014 and PYI021 it asks for an input
+that breaks the rule, because ruff's page for them has no example that does. Given one,
+B014 is live. The audit found that by hand, and PIE804 inert, as this does. On eight
+`fpga-board-sim` PRs the output is what 0.63.0 printed.
+
 ## [0.63.0] — 2026-12-25
 
 An audit whose PR moved underneath it could not finish as instructed. Phase 7 re-checks

@@ -6225,6 +6225,15 @@ class TestTheReferenceRunsAsWritten(SkillHarness):
         self.assertIn("`currency.py`, in `SKILL.md` § Phase 2, answers both", section)
         self.assertNotRegex(section, r"pypi\.org/pypi|repos/<o>/<n>/tags|upload_time")
 
+    def test_a_rule_the_changelog_names_has_somewhere_to_go(self) -> None:
+        """#213. On #206 `changelog.py` printed the rulecheck.py call, and this reference
+        never mentioned the script, which could not run on a hook bump anyway."""
+        section = next(sec for name, sec in self._handoffs(2) if name == "pre-commit.md")
+        self.assertRegex(
+            section, r"(?s)`uv-lock\.md` § Phase 2 says.{0,120}`rulecheck\.py` settles"
+        )
+        self.assertIn("installs **at the base**", section)
+
     def test_the_changelog_loop_reads_a_package_and_a_repository(self) -> None:
         """`currency.py` names a hook repository that is its own tool by owner/name, and
         `--package` would ask PyPI for it."""
