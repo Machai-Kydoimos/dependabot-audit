@@ -11,6 +11,158 @@ patch.
 
 ## [Unreleased]
 
+## [0.63.0] — 2026-12-25
+
+An audit whose PR moved underneath it could not finish as instructed. Phase 7 re-checks
+the head before the report and said to *"re-run from Phase 1"*, but Phase 1 sources the
+old pin back out of `phase0.env` and nothing after Phase 0 fetches the PR again, so the
+second pass audited the superseded commit and failed the same check. That is the
+ordinary case on `fpga-board-sim`: six of its last ten merged bot PRs had their head
+move before they merged, five of them by an *Update branch* within a minute of another
+PR landing. A prompt audit found it, with four more passages that a later release had
+left behind (#216).
+
+This version also stops `ci_state.py` blaming a bump for a job that never ran, found
+on that repo's two open bot PRs while ranking the backlog.
+
+`SKILL.md` goes from 117,859 to 117,758 bytes, and the references from 124,651 to
+124,559.
+
+### A moved head goes back through `cleanup.py` to Phase 0 (#216)
+
+`SKILL.md` has said *"Re-run Phase 0 whole, never just the pin"* since 0.39.0, in Phase
+0. Phase 7 went on saying Phase 1, and `ci_state.py`'s `BEHIND` row, written a version
+later, repeated it. Phase 0 alone is not always enough either, because `pr-<N>` holds
+the old head:
+
+| What holds `pr-<N>` | How the head moved | Phase 0 alone | `cleanup.py`, then Phase 0 |
+|---|---|---|---|
+| a worktree (a `uv.lock` bump) | either way | refuses | completes |
+| the branch only (an actions bump) | a rebase | refuses: not a fast-forward | completes |
+| the branch only (an actions bump) | *Update branch* | completes: a merge is a fast-forward | completes |
+
+So there is one instruction for every case, and four places give it: Phase 7,
+`ci_state.py`'s `BEHIND` row, its row for a rollup of a different commit, which found
+the move and named no remedy, and Phase 0's own refusal, which named `cleanup.py` only
+where a worktree held the branch.
+
+`TestAMovedHeadRestartsFromPhase0` runs the route instead of reading it: the shipped
+blocks, real git, and a `gh` that answers from the fixture's origin, for both
+ecosystems. It also scans the skill, the references and every string in the scripts
+for a re-run that starts after Phase 0, because `ci_state.py`'s copy sat where a scan
+of the prose could not see it.
+
+### A job that never ran is not evidence about the bump
+
+On 2026-12-21 `fpga-board-sim` #494 and #495 each carried one red check, a macOS job:
+*"The job was not acquired by Runner of type hosted even after multiple attempts"*.
+It was green at the parent, so `ci_state.py` printed `ATTRIBUTABLE` and sent the
+reader to the failing step's log at both commits. There was no step, and GitHub has no
+log for either job. Three of that repo's last five bot PRs carried one. No verdict
+moved, because macOS is not a required check there; on a required one, Phase 7's table
+Holds on that label.
+
+`CANCELLED` does not say which kind it is. #424 has six jobs that read `CANCELLED`
+because they ran into their `timeout-minutes`, which a bump can cause:
+
+| | #494, never ran | #424, timed out |
+|---|---|---|
+| `conclusion` | `cancelled` | `cancelled` |
+| `steps` | `[]` | `[]` |
+| `runner_id` | `0` | `1000013143` |
+
+`runner_id` is the field that differs, and it has two empty forms: `0` on
+`fpga-board-sim`, `null` on `astral-sh/ruff` and `python/mypy`. Of 76 red jobs read
+across five repos, nine were empty, all of them `cancelled`. The 15 from
+`fpga-board-sim` in April that did run still have their id, so eight months do not
+blank it. A payload without the key, or a read that fails, leaves the label as the
+comparison made it.
+
+**It counts at both ends.** At the comparison commit a job that never ran read
+`PRE-EXISTING`, which says the bump must not be Held for the failure, and nothing
+there had looked at the tree. That is the unsafe direction. It was not seen to mislabel
+a row, but five of the 21 bot PRs read had branched from a commit carrying one.
+
+Both ends are `underivable` now, which already has its verdict rows, and the PR's own
+says to re-run the job. A required check still exits 1: it is not evidence about the
+bump, and it is what stops the merge. `integration/test_live_job_records.py` holds the
+three facts about GitHub this rests on.
+
+### Four passages that later releases left behind (#216)
+
+- **A sample row claimed a check that never ran.** Phase 5 offered *"the 3.11 fork of
+  `rpds-py` was verified but not installed"* as the row to write. 0.32.0 corrected that
+  sentence in `uv-lock.md`, after a real audit had copied it about a fork nothing had
+  looked at, and missed this copy. Its guard passed anyway: it looked for the phrase
+  in text that keeps line breaks, and one fell inside it. The sample is gone, the
+  reference's is the only one, and `SKILL.md` and the template both ask for the forks
+  that were not checked at all.
+- **Phase 8 does not write memory files.** Phase 0 said it did; since 0.1.9 it hands
+  the text back.
+- **`pre-commit` was missing from the comment listing `ECOSYSTEM`'s values.**
+  `discover.py` has returned it since 0.38.0. A guard now holds that comment, the
+  outputs table and the script's own returns to one list.
+- **An audit the scope gate stopped leaves only the `pr-<N>` branch.** The template said
+  it had *"exactly the same litter as one that ran to the end"*, which stopped being
+  true when 0.38.0 made the worktrees conditional.
+
+### Mutation
+
+Each mutant failed its named test: Phase 7 sending a moved head to Phase 1 again, or
+to Phase 0 without `cleanup.py`; its head check made unable to fail; Phase 0's refusal
+without `cleanup.py`; either `ci_state.py` print without the remedy; `runner_id` read
+as empty only at `0`, only at `null`, or where the key is missing; `steps` read in its
+place; a job that cannot be read ending the phase; the void dropped at the PR's end, at
+the comparison's or at the `$BASE_SHA` fallback, and applied to a job that ran; either
+query without the job's URL; CodeQL's check read as a job; the row without its advice;
+`pre-commit` out of the list again; and the sample row back, with a line break inside
+the phrase.
+
+### Replayed
+
+The first two are the shipped commands against real PRs, and the last is two whole
+audits.
+
+**The labels**, 0.62.0's script beside this one, on six PRs:
+
+| PR | Red check | 0.62.0 | 0.63.0 |
+|---|---|---|---|
+| `fpga-board-sim` #494, #495 | one macOS job each, never ran | attributable | **underivable** |
+| `fpga-board-sim` #489 | two macOS jobs, never ran | attributable | **underivable** |
+| `fpga-board-sim` #489 | three that failed | attributable | attributable |
+| `fpga-board-sim` #424 | six that timed out, three that failed | attributable | attributable |
+| `mdcat` #6 | `test (ubuntu-latest)` | pre-existing | pre-existing |
+| `fpga-board-sim` #451 | none | | |
+
+Every exit code is the same under both. No PR has the comparison side of it, so two
+real commits were paired, #424's head against #489's as if that were its parent. `Test
+macOS + NVC` failed on the first and never ran on the second: pre-existing under
+0.62.0, **underivable** here. The two checks that ran and were red at both stay
+pre-existing.
+
+**The route**, on two PRs whose heads really moved, #481 (`uv.lock`) and #480 (actions).
+Only the start was planted: the handoff and `pr-<N>` at the bot's own commit, as an
+audit begun before the *Update branch* would have left them. From Phase 1, both failed
+the head check again. Through `cleanup.py` and Phase 0, both passed it.
+
+**Two audits**, on the open PRs the label finding came from, each by a fresh session in
+a fresh clone:
+
+| PR | Verdict | The macOS check, in the report's words | Follow-up | Confidence | Cost |
+|---|---|---|---|---|---|
+| #494, `setup-uv` 10.4.0 → 10.4.2 | merge as-is | *"underivable as a bump effect because it never ran"* | none, it is the latest | high | $1.57 |
+| #495, ruff, mypy, librt and mypy-extensions | merge as-is | *"cancelled: underivable, not required, and never got a runner"* | none, all four are the latest | medium: the mypy and librt wheels carry no SBOM | $2.24 |
+
+Neither tried to re-run the job; #495's report hands the maintainer the command.
+Neither head moved during its audit, so the new route has been taken by the guard and
+by the replay above, and by no model yet.
+
+One new hand-back, for a later version. `setup-uv` installs uv from a table inside the
+action, and that repo asks for the newest entry, so #494 also moves its CI from uv
+0.13.9 to 0.13.12, off a low-severity uv advisory (GHSA-vjvj-3m3f-fgmm). The run audited
+uv unprompted: `actions.md` does not ask about the tool an action installs. Both runs
+also looked up by hand the run ID the template wants, which #197 already lists.
+
 ## [0.62.0] — 2026-12-17
 
 This version puts every Hold row of Phase 7's table above every row that follows
@@ -7918,7 +8070,8 @@ gives the read-only subset a name.
 - Repo specifics are derived every run and never cached; only non-derivable
   landmines are persisted, via the Phase 8 learning loop.
 
-[Unreleased]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.62.0...HEAD
+[Unreleased]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.63.0...HEAD
+[0.63.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.62.0...v0.63.0
 [0.62.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.61.0...v0.62.0
 [0.61.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.60.0...v0.61.0
 [0.60.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.59.0...v0.60.0

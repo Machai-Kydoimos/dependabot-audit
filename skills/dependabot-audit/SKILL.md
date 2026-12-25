@@ -155,7 +155,7 @@ defines:
 #   BRANCH_POINT=<ok|rewritten|suspect|underivable>
 #   MAY_EXECUTE=<yes|no>   whether Phases 4 and 5 are authorised
 #   HUMAN_COMMITS=<shas>   non-bot commits on the branch — a finding, not a gate
-#   ECOSYSTEM=<uv.lock|github-actions|unsupported|unknown|underivable>
+#   ECOSYSTEM=<uv.lock|github-actions|pre-commit|unsupported|unknown|underivable>
 #   SCOPE_GATE=<clean|beyond|underivable>   Phase 1's gate, already decided
 ```
 
@@ -200,7 +200,7 @@ FETCHED=$(git rev-parse "pr-<N>") || { echo "pr-<N> did not resolve after the fe
 [ "$FETCHED" = "$HEAD_SHA" ] || {
   echo "the head moved: discover.py pinned $HEAD_SHA, the fetch resolved $FETCHED" >&2
   [ -n "$HELD" ] && echo "and pr-<N> was reused from $HELD, not fetched — re-running Phase 0 refuses again until cleanup.py removes it" >&2
-  echo "re-run Phase 0 from the start — the pin, the base and the scope move together" >&2
+  echo "run cleanup.py, then re-run Phase 0 from the start — the pin, the base and the scope move together" >&2
   exit 1; }
 
 git worktree add "$SCRATCH/pr-<N>" "pr-<N>"
@@ -695,8 +695,8 @@ is indistinguishable from an unprotected branch, while `rules/branches/<b>` read
 at any tier and reports **rulesets only**, so classic protection returns `[]` and
 manufactures a false "nothing enforced". Both measured, in `CONTRIBUTING.md`.
 
-Recalled project memory may already name landmines for this repo (Phase 8 writes
-them). Treat those as leads to check, not as facts — verify before repeating.
+Recalled project memory may already name landmines for this repo (Phase 8 hands
+them back). Treat those as leads to check, not as facts — verify before repeating.
 
 ## Phase 1 — Scope and provenance
 
@@ -1089,13 +1089,10 @@ report.
 
 **Say what the row actually covered.** A green reproduction is true of *one*
 configuration and reads as true of every one, so name which install ran, which
-interpreter produced it, which dependency groups it covered, and anything
-verified but not installed. "Frozen install passed under `--no-build
---no-install-project` on CPython 3.14, `dev` group included; the 3.11 fork of
-`rpds-py` was verified but not installed" is a stronger row than "frozen install
-passed", because it is one a reader can falsify. A bump into a group the sync
-does not install is absent from the environment with nothing to show for it —
-the reference has the measurement and the reconciliation that catches it.
+interpreter produced it, which dependency groups it covered, and which forks were
+only verified or not checked at all. A bump into a group the sync does not install
+is absent from the environment with nothing to show for it. The reference has the
+measurement, the reconciliation that catches it, and a worked example of the row.
 `.venv/bin/python -V` in the synced worktree is where the interpreter comes
 from — not the auditor's own `python3`, and not `uv run`, which syncs before it
 answers and so runs the build backend — and `resolution-markers` is why the two
@@ -1246,7 +1243,7 @@ row in three states, never two:
 |---|---|---|
 | the same check is green | **attributable** | the bump is *implicated*, not convicted. Read the interval the comparison spans, and the failing step's log at **both commits**, before this row carries a Hold |
 | the same check is red | **pre-existing** | the tree the bump landed on was already red. A real finding, a *different* one, and it must not produce a Hold on this bump |
-| **no run at the base**, or no check by that name | **underivable**, per Phase 0 | say so rather than defaulting to attributable |
+| **no run at the base**, no check by that name, or a job on either side that no runner picked up | **underivable**, per Phase 0 | say so rather than defaulting to attributable |
 
 **The three labels are not equally strong evidence, and the interval is why.**
 `pre-existing` survives any gap between the two commits: if the check was already
@@ -1428,7 +1425,8 @@ REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner); SCRATCH="${SCRATC
 test "$(gh pr view <N> --json headRefOid --jq .headRefOid)" = "$HEAD_SHA"
 ```
 
-If it moved, say so and re-run from Phase 1. Do not reconcile the two by hand.
+If it moved, say so, run `cleanup.py`, then re-run Phase 0 whole. Do not reconcile
+the two by hand.
 
 **The head is not the only thing that moves, and the other one is your own
 doing.** This guard is written for a bot rebasing mid-audit, and it passes

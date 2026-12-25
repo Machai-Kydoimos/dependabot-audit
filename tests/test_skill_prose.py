@@ -1114,7 +1114,7 @@ class TestPhase5SaysWhatItActuallyExercised(SkillHarness):
         touched — asserts a check that never ran. It was the example row, and a
         real #365 report reproduced it almost verbatim.
         """
-        phase5 = self.material(5)
+        phase5 = self.flat(5)
         self.assertNotIn(
             "fork of `rpds-py` was verified",
             phase5,
@@ -7365,3 +7365,197 @@ class TestABotsOwnRebaseIsNotSaidToSkipCI(SkillHarness):
         flat = self.flat(6)
         self.assertNotIn("does not re-trigger ci", flat)
         self.assertNotIn("push-recursion", flat)
+
+
+class TestAMovedHeadRestartsFromPhase0(SkillHarness):
+    """#216. Phase 7 re-checks the head, and sent a moved one back to Phase 1.
+
+    Phase 1 sources the old pin out of `phase0.env`, and nothing after Phase 0
+    fetches the PR again, so the second pass audited the superseded commit and failed
+    the same check. Phase 0 alone refuses as well while `pr-<N>` holds the old head: a
+    worktree stops git fetching into it, and without one a rebase is not a
+    fast-forward. An *Update branch* merge is one, so an actions bump gets past that
+    way; `cleanup.py`, which removes the branch, is what clears all three.
+
+    It is the ordinary case. Six of `fpga-board-sim`'s last ten merged bot PRs had
+    their head move before they merged, five of them by an *Update branch* within a
+    minute of another PR landing.
+    """
+
+    def _block(self, number: int, marker: str) -> str:
+        """The one block of Phase N holding `marker`, whole, as a reader runs it."""
+        hits = [b for b in bash_blocks(dict(self.phases)[number]) if marker in b]
+        self.assertEqual(len(hits), 1, f"Phase {number}: {len(hits)} blocks hold {marker!r}")
+        return hits[0]
+
+    def test_the_documented_route_ends_and_the_old_one_does_not(self) -> None:
+        """Run, not read: the shipped blocks, real git, and a `gh` that answers from
+        the fixture's origin. `pin()` stands in for `discover.py --handoff`, which
+        needs the network and does the same thing: reads the PR again, whole."""
+        fetch = self._block(0, 'git fetch origin "pull/<N>/head:pr-<N>"')
+        scope = self._block(1, 'echo "ecosystem: $ECOSYSTEM"')
+        recheck = self._block(7, "--json headRefOid")
+        cleanup = self._block(7, "/cleanup.py")
+        for ecosystem in ("uv.lock", "github-actions"):
+            with self.subTest(ecosystem=ecosystem), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                origin, work, user = root / "origin.git", root / "work", root / "user"
+                scratch, stub = root / "scratch", root / "stub"
+                for made in (work, scratch, stub):
+                    made.mkdir()
+                _git(root, "init", "-q", "--bare", "-b", "main", str(origin))
+                _git(work, "init", "-q", "-b", "main")
+                _git(work, "remote", "add", "origin", str(origin))
+
+                def land(name: str, work: pathlib.Path = work) -> None:
+                    """A commit on `main`, then the bot's own on top of it, forced."""
+                    _git(work, "checkout", "-q", "-B", "main")
+                    (work / name).write_text("base\n", encoding="utf-8")
+                    _git(work, "add", "-A")
+                    _git(work, "commit", "-qm", name)
+                    _git(work, "push", "-q", "origin", "main")
+                    _git(work, "checkout", "-q", "--detach")
+                    (work / "pin").write_text("bumped\n", encoding="utf-8")
+                    _git(work, "add", "-A")
+                    _git(work, "commit", "-qm", "the bump")
+                    _git(work, "push", "-qf", "origin", "HEAD:refs/pull/7/head")
+                    _git(work, "checkout", "-q", "main")
+
+                def rev(ref: str, origin: pathlib.Path = origin) -> str:
+                    return subprocess.run(
+                        ["git", "rev-parse", ref],
+                        cwd=origin,
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                    ).stdout.strip()
+
+                def pin(scratch: pathlib.Path = scratch, ecosystem: str = ecosystem) -> None:
+                    (scratch / "phase0.env").write_text(
+                        f"HEAD_SHA={rev('refs/pull/7/head')}\nBASE_SHA={rev('main')}\n"
+                        f"DEFAULT=main\nECOSYSTEM={ecosystem}\nSCOPE_GATE=clean\n"
+                        f"HUMAN_COMMITS=\nSCRIPTS={PLUGIN / 'scripts'}\n",
+                        encoding="utf-8",
+                    )
+
+                gh = stub / "gh"
+                gh.write_text(
+                    '#!/bin/sh\ncase "$1 $2" in\n"repo view") echo o/r ;;\n'
+                    f'"pr view") git -C "{origin}" rev-parse refs/pull/7/head ;;\n'
+                    '*) echo "unexpected: gh $*" >&2; exit 9 ;;\nesac\n',
+                    encoding="utf-8",
+                )
+                gh.chmod(0o755)
+                env = {
+                    **os.environ,
+                    "PATH": f"{stub}:{os.environ['PATH']}",
+                    "SCRATCH": str(scratch),
+                    "GIT_CONFIG_GLOBAL": os.devnull,
+                }
+                # An actions bump creates no worktree; the fetch stays on every path.
+                kept = [
+                    line
+                    for line in fetch.splitlines()
+                    if ecosystem == "uv.lock" or not line.startswith("git worktree add")
+                ]
+
+                def run(
+                    block: str, user: pathlib.Path = user, env: dict[str, str] = env
+                ) -> subprocess.CompletedProcess[str]:
+                    return subprocess.run(
+                        ["bash", "-c", block.replace("<N>", "7")],
+                        cwd=user,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+
+                phase0 = "\n".join(kept)
+                land("one")
+                _git(root, "clone", "-q", str(origin), str(user))
+                pin()
+                first = run(phase0)
+                self.assertEqual(first.returncode, 0, first.stderr)
+                self.assertEqual(run(recheck).returncode, 0, "control: nothing has moved yet")
+
+                land("two")
+                self.assertEqual(run(recheck).returncode, 1, "the head moved")
+                self.assertEqual(run(scope).returncode, 0)
+                self.assertEqual(run(recheck).returncode, 1, "Phase 1 reads the old pin back")
+
+                pin()
+                refused = run(phase0)
+                self.assertEqual(refused.returncode, 1, "pr-<N> still holds the old head")
+                self.assertIn(
+                    "run cleanup.py, then re-run Phase 0",
+                    refused.stderr,
+                    "the refusal has to name the step that clears it, with or without a worktree",
+                )
+
+                self.assertIn("cleanup exit: 0", run(cleanup).stdout)
+                pin()
+                again = run(phase0)
+                self.assertEqual(again.returncode, 0, again.stderr)
+                self.assertEqual(run(scope).returncode, 0)
+                self.assertEqual(run(recheck).returncode, 0, "the documented route must end")
+
+    def test_phase_7_names_that_route(self) -> None:
+        self.assertIn("run `cleanup.py`, then re-run phase 0 whole", self.flat(7))
+
+    def test_nothing_sends_a_rerun_to_a_later_phase(self) -> None:
+        """Every copy. What a script prints is an instruction too, and `ci_state.py`
+        held the second one, where a scan of the prose could not see it."""
+        later = re.compile(r"re-?run[^.]{0,40}\bfrom phase [1-9]")
+        paths = [SKILL, *(PLUGIN / "references").glob("*.md"), *(PLUGIN / "scripts").glob("*.py")]
+        self.assertGreater(len(paths), 15, "the scan has stopped reaching the plugin's files")
+        for path in paths:
+            text = path.read_text(encoding="utf-8")
+            if path.suffix == ".py":
+                said = [
+                    n
+                    for n in ast.walk(ast.parse(text))
+                    if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                ]
+                said.sort(key=lambda n: (n.lineno, n.col_offset))
+                text = " ".join(str(n.value) for n in said)
+            with self.subTest(path=path.name):
+                self.assertIsNone(
+                    later.search(" ".join(text.split()).lower()),
+                    "only Phase 0 re-reads the pin, so a re-run that starts later repeats",
+                )
+
+
+class TestTheHandoffListAgreesWithTheOutputsTable(SkillHarness):
+    """#216. Phase 0 names each output's values twice: in the comment saying what
+    `phase0.env` defines, and in the outputs table. `discover.py` has returned
+    `pre-commit` since 0.38.0, and the comment never listed it."""
+
+    def _listed(self) -> dict[str, set[str]]:
+        comment = re.findall(r"^#   ([A-Z_]+)=<([\w.|-]+)>", dict(self.phases)[0], re.M)
+        return {name: set(values.split("|")) for name, values in comment if "|" in values}
+
+    def test_both_name_the_same_values(self) -> None:
+        listed = self._listed()
+        self.assertGreaterEqual(len(listed), 4, f"the comment's shape moved: {sorted(listed)}")
+        rows = dict(self.phases)[0].splitlines()
+        for name, values in listed.items():
+            with self.subTest(output=name):
+                row = next((r for r in rows if r.startswith(f"| `${name}` |")), "")
+                self.assertTrue(row, f"${name} has no row in the outputs table")
+                cell = row.split("|")[2].split(" — ")[0]
+                self.assertEqual(values, set(re.findall(r"`([^`]+)`", cell)))
+
+    def test_the_ecosystems_are_the_ones_the_script_returns(self) -> None:
+        source = (PLUGIN / "scripts" / "discover.py").read_text(encoding="utf-8")
+        returned = {
+            node.value.elts[0].value
+            for func in ast.walk(ast.parse(source))
+            if isinstance(func, ast.FunctionDef) and func.name == "_ecosystem"
+            for node in ast.walk(func)
+            if isinstance(node, ast.Return)
+            and isinstance(node.value, ast.Tuple)
+            and isinstance(node.value.elts[0], ast.Constant)
+        }
+        self.assertIn("uv.lock", returned, "`_ecosystem` no longer returns (name, why)")
+        self.assertEqual(self._listed()["ECOSYSTEM"], returned | {"underivable"})

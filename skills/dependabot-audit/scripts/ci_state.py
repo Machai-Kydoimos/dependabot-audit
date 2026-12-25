@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -49,6 +50,10 @@ TIMEOUT = 120
 # `conclusion` and StatusContext uses `state`, with different vocabularies:
 # a CheckRun says FAILURE/TIMED_OUT/CANCELLED, a StatusContext says FAILURE/ERROR.
 FAILING = frozenset({"FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ERROR"})
+
+# Where a check run names the Actions job behind it. A check from anything else,
+# CodeQL's and a third party's among them, has another URL and no job to read.
+JOB_URL = re.compile(r"/actions/runs/\d+/job/(\d+)")
 
 # Not failures. NEUTRAL and SKIPPED are the normal result of a security scan on a
 # diff that does not touch the scanned surface — treating them as red makes the
@@ -125,7 +130,7 @@ query($owner:String!, $name:String!, $number:Int!, $cursor:String) {
             # The start time is `base_drift`'s only input, and the two shapes
             # name the same thing differently. Wrapped, not shortened: the
             # columns are what make the two lines comparable at a glance.
-            ... on CheckRun      { name    conclusion startedAt
+            ... on CheckRun      { name    conclusion startedAt detailsUrl
                                    isRequired(pullRequestNumber:$number) }
             ... on StatusContext { context state      createdAt
                                    isRequired(pullRequestNumber:$number) }
@@ -213,6 +218,35 @@ def committed_at(owner: str, name: str, sha: str) -> str:
     ]).strip()  # fmt: skip
 
 
+def _job(url: str | None) -> str:
+    """The id of the Actions job behind a check run, or "" where there is none."""
+    found = JOB_URL.search(url or "")
+    return found.group(1) if found else ""
+
+
+def never_started(owner: str, name: str, job: str) -> bool:
+    """Did this job end without a runner ever picking it up?
+
+    Then nothing in it ran, and its result says nothing about the commit it is filed
+    under. GitHub files it `CANCELLED`, which is also what it calls a job that ran
+    into its `timeout-minutes` -- and a bump can cause that one. `runner_id` tells
+    them apart. `steps` does not: on `fpga-board-sim` it is empty on #494's job, which
+    never ran, and on the six that timed out on #424.
+
+    No runner reads as `0` on `fpga-board-sim` and as `null` on `astral-sh/ruff` and
+    `python/mypy` (measured 2026-12-24), so both count. A payload without the key, or
+    a read that failed, is neither: it established nothing, and the label stays what
+    the comparison made it.
+    """
+    if not job:
+        return False
+    try:
+        record = json.loads(_gh_soft(["api", f"repos/{owner}/{name}/actions/jobs/{job}"]) or "{}")
+    except json.JSONDecodeError:
+        return False
+    return isinstance(record, dict) and "runner_id" in record and not record["runner_id"]
+
+
 def interval(later: str, earlier: str) -> str:
     """ "3d 17h" between two ISO-8601 timestamps, or "" if that is not derivable.
 
@@ -270,6 +304,7 @@ def _context(node: dict[str, Any]) -> dict[str, Any] | None:
         # The two shapes name it differently, and reading only `startedAt` leaves
         # every StatusContext permanently underivable in `base_drift` below.
         "started": node.get("startedAt") or node.get("createdAt") or "",
+        "job": _job(node.get("detailsUrl")),
     }
 
 
@@ -355,8 +390,10 @@ def rollup(owner: str, name: str, number: int) -> dict[str, Any]:
     }
 
 
-def conclusions_at(owner: str, name: str, sha: str) -> tuple[dict[str, str], bool]:
+def conclusions_at(owner: str, name: str, sha: str) -> tuple[dict[str, str], dict[str, str], bool]:
     """Every check result at a commit, by context name, from **both** lists.
+
+    Beside the results, the job behind each one that has a job, for `never_started`.
 
     `gh run list --json name` answers a different question — it returns the
     *workflow* name, one row reading `CI`, while the contexts in the rollup are
@@ -371,6 +408,7 @@ def conclusions_at(owner: str, name: str, sha: str) -> tuple[dict[str, str], boo
     the possible reds.
     """
     found: dict[str, str] = {}
+    jobs: dict[str, str] = {}
     # `has(...)` rather than trusting the projection (#118). `{result: .conclusion}`
     # emits `result: null` both when the check is genuinely pending and when the
     # key is **gone from the payload**, and the two are opposite facts. Collapsed,
@@ -382,7 +420,8 @@ def conclusions_at(owner: str, name: str, sha: str) -> tuple[dict[str, str], boo
     runs = _gh_lines([
         "api", f"repos/{owner}/{name}/commits/{sha}/check-runs?per_page=100",
         "--paginate", "--jq",
-        '.check_runs[] | {name, result: .conclusion, shaped: has("conclusion")}',
+        '.check_runs[] | {name, result: .conclusion, shaped: has("conclusion"),'
+        " url: .details_url}",
     ])  # fmt: skip
     statuses = _gh_lines([
         "api", f"repos/{owner}/{name}/commits/{sha}/status",
@@ -398,7 +437,8 @@ def conclusions_at(owner: str, name: str, sha: str) -> tuple[dict[str, str], boo
         # the safe direction. Defaulting it to PENDING is the unsafe one.
         if row.get("name") and row.get("shaped"):
             found[row["name"]] = (row.get("result") or "PENDING").upper()
-    return found, unshaped
+            jobs[row["name"]] = _job(row.get("url"))
+    return found, jobs, unshaped
 
 
 def attribute(
@@ -408,6 +448,7 @@ def attribute(
     parent_sha: str,
     base_sha: str,
     spans: dict[str, str] | None = None,
+    void: set[str] | None = None,
 ) -> dict[str, Any]:
     """Label one red context: attributable, pre-existing, or underivable.
 
@@ -429,9 +470,26 @@ def attribute(
     distinguishes none of them. So the interval travels with the row. Measured on
     `fpga-board-sim` #332, where it was **3d 17h** on a check that re-syncs
     generated sources from other people's repositories.
+
+    **A job no runner picked up is evidence at neither end.** On the PR it would
+    blame the bump for GitHub's capacity. In `void`, the names whose job at the
+    comparison commit never ran, it would excuse the bump: `pre-existing` says the
+    tree was already failing, and nothing there looked at the tree.
     """
     spans = spans or {}
     name = context["name"]
+    unread = {
+        "label": "underivable", "compared": "none", "span": "", "weakened": False,
+    }  # fmt: skip
+    if context.get("never_started"):
+        return {**unread, "basis": "no runner ever picked this job up, so nothing in it ran"}
+    if name in (void or set()):
+        sha = parent_sha if name in parent else base_sha
+        return {
+            **unread,
+            "basis": f"red at {sha[:9]} too, but no runner picked that job up, so it "
+            "does not show the check was already failing",
+        }
     if name in parent:
         pre = parent[name] in FAILING
         return {
@@ -461,13 +519,10 @@ def attribute(
             "weakened": True,
         }
     return {
-        "label": "underivable",
+        **unread,
         "basis": "no run at the base, or no check by that name — the commit may "
         "predate the workflow, its run may have aged out, or the check may simply "
         "be named something else there",
-        "compared": "none",
-        "span": "",
-        "weakened": False,
     }
 
 
@@ -603,7 +658,8 @@ def render(report: dict[str, Any]) -> None:
     print(f"commit: {report['head_oid'] or '(unknown)'}")
     if report["expected_head"] and report["head_oid"] != report["expected_head"]:
         print(f"  !! ROLLUP IS FOR A DIFFERENT COMMIT than --head-sha {report['expected_head']}")
-        print("     The PR moved. Every row above this phase describes the old one.\n")
+        print("     The PR moved. Every row above this phase describes the old one, so")
+        print("     run cleanup.py, then the audit again from Phase 0.\n")
 
     print(
         f"  rollup {report['rollup_state'] or '(none reported)'}"
@@ -638,8 +694,8 @@ def render(report: dict[str, Any]) -> None:
         print("  !! mergeStateStatus is BEHIND: the head is out of date and this base")
         print("     REQUIRES it to be current, so GitHub will refuse the merge. That is")
         print("     enforcement, not the absence of it. Updating the branch MOVES THE")
-        print("     HEAD — every row of this audit describes the commit before it, and")
-        print("     the audit has to be re-run from Phase 1 against the new head.")
+        print("     HEAD — every row of this audit describes the commit before it, so")
+        print("     run cleanup.py, then the audit again from Phase 0.")
         print("     Landing a sibling bot PR is the ordinary cause.")
 
     drift = report["base_drift"]
@@ -704,6 +760,9 @@ def render(report: dict[str, Any]) -> None:
         attr = ctx["attribution"]
         print(f"\n  RED  {ctx['name']}  {ctx['result']}  [{ctx['kind']}]")
         print(f"       {attr['label'].upper()} — {attr['basis']}")
+        if ctx["never_started"]:
+            print("       Not evidence about the bump, and there is no log to read. Re-run the")
+            print("       job. Where the check is required, the PR cannot merge until it passes.")
         if attr["label"] == "pre-existing":
             print("       A real finding, and a DIFFERENT one: it must not produce a")
             print("       Hold on this bump. The PR still cannot merge until it is fixed.")
@@ -790,17 +849,19 @@ def main() -> int:
     parent: dict[str, str] = {}
     base: dict[str, str] = {}
     spans: dict[str, str] = {}
+    jobs: dict[str, str] = {}
+    void: set[str] = set()
     report["parent_names"] = []
     if report["red"]:
         if args.parent:
-            parent, parent_unshaped = conclusions_at(args.owner, args.name, args.parent)
+            parent, jobs, parent_unshaped = conclusions_at(args.owner, args.name, args.parent)
             report["base_results_unshaped"] = parent_unshaped
         # The merge base answers a *different*, weaker question — red before this
         # branch rather than before this commit — and `attribute` reaches for it
         # only when the parent has no runs at all. Fetching it while the parent
         # can answer buys nothing.
         if not parent and args.base_sha:
-            base, base_unshaped = conclusions_at(args.owner, args.name, args.base_sha)
+            base, jobs, base_unshaped = conclusions_at(args.owner, args.name, args.base_sha)
             report["base_results_unshaped"] = report.get("base_results_unshaped") or base_unshaped
         report["parent_names"] = sorted(parent) or sorted(base)
         head_at = report["head_committed"]
@@ -809,7 +870,17 @@ def main() -> int:
         if base:
             spans["base"] = interval(head_at, committed_at(args.owner, args.name, args.base_sha))
     for ctx in report["red"]:
-        ctx["attribution"] = attribute(ctx, parent, base, args.parent, args.base_sha, spans)
+        name = ctx["name"]
+        ctx["never_started"] = never_started(args.owner, args.name, ctx["job"])
+        # The comparison point's job only where it can matter: this one ran, and that
+        # one was red. A green job ran by definition.
+        if (
+            not ctx["never_started"]
+            and (parent or base).get(name) in FAILING
+            and never_started(args.owner, args.name, jobs.get(name, ""))
+        ):
+            void.add(name)
+        ctx["attribution"] = attribute(ctx, parent, base, args.parent, args.base_sha, spans, void)
 
     if args.json:
         print(json.dumps(report, indent=2))

@@ -11,12 +11,12 @@ pre-commit run --all-files  # exactly what CI runs
 python3 -m unittest discover -s tests -v
 ```
 
-The suite is stdlib-only, offline, and finishes in under a second. There is no
+The suite is stdlib-only, offline, and finishes in about ten seconds. There is no
 install step and nothing to set up.
 
-Two checks live outside it, in `integration/`, because they genuinely need the
-network — a replay of a real ruff bump, and a cross-check of the registry
-assumptions `audit.py` makes:
+The checks that genuinely need the network live outside it, in `integration/`:
+replays of real bumps, and cross-checks of what the scripts assume about the
+registries and about GitHub:
 
 ```bash
 RUN_NETWORK_TESTS=1 python3 -m unittest discover -s integration -v
