@@ -846,13 +846,12 @@ that rolled **behind**, which is the case a bot cannot fix because it cannot
 propose a downgrade.
 
 **For `pre-commit` it is two questions, and the tag answers neither.** The
-`rev:` is a ref on the hook repository; the version that gets installed is
-declared inside that repository, and `scripts/precommit.py` has already resolved
-it. Ask the registry about **that**, never about the rev — `v0.16.5` is not a
-PyPI version of anything, so a query built from the tag returns an empty result
-that reads exactly like *current and clean*. `references/pre-commit.md` § Phase 2
-also says which registries this leaves covered: a `language: python` hook is
-PyPI and verified end to end, and anything else is the boundary again.
+`rev:` is a ref on the hook repository, and the version that runs is declared
+inside it. The script dates the first and sets the second against PyPI's newest.
+Never ask a registry about the `rev:` yourself — `v0.16.5` is not a PyPI version of
+anything, so the answer is empty and reads exactly like *current and clean*.
+`references/pre-commit.md` § Phase 2 has the changelog loop, and what a tool that
+is not on PyPI leaves uncovered.
 
 The script drops a yanked release and reads `cooldown:`. An `ignore` rule is
 yours to rule out: it can name `"*"` and be scoped by `update-types`, so "no rule

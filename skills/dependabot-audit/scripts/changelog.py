@@ -120,6 +120,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn
 
@@ -253,6 +254,7 @@ SECTION = re.compile(
 
 # Security-word lines printed before the rest are counted rather than shown.
 SHOWN_WORDS = 10
+SHOWN_VERSIONS = 10
 BUMP_BODY_LINES = 40
 
 # The ranking's tiers, named for the line that says what the cap cut.
@@ -329,6 +331,12 @@ POINTER = re.compile(
     r"(?P<path>(?:[\w.-]+/)+(?:changelog|changes|history|news|release[-_]?notes)[\w.-]*"
     r"\.(?:md|rst|txt))",
     re.IGNORECASE,
+)
+
+# Some tags of a repository, each with the date git gives it.
+TAG_DATES = (
+    "query($o:String!,$n:String!){repository(owner:$o,name:$n){%s}} "
+    "fragment dated on Ref{name target{... on Tag{tagger{date}} ... on Commit{committedDate}}}"
 )
 
 # How alike two entries must read before one counts as the other. Deliberately
@@ -610,17 +618,100 @@ def match_tag(version: str, published: list[str], slug: str) -> str | None:
     return None
 
 
+def tag_names(slug: str) -> list[str]:
+    """Every tag of a repository, in no order that helps. Empty where the read failed:
+    each caller holds a tag that exists, so a list without one did not come back.
+
+    One call however many there are. REST's own tag list pages by the hundred, and so
+    does GraphQL's, which took 12 s on boto3's 2,184 tags against 1 s here.
+    """
+    out = _gh(["api", "--paginate", f"repos/{slug}/git/matching-refs/tags/", "--jq", ".[].ref"])
+    return [ref.removeprefix("refs/tags/") for ref in (out or "").split()]
+
+
+def tag_dates(slug: str, tags: list[str]) -> dict[str, str] | None:
+    """{tag: when it was made} for these, an annotated tag's own date or else its commit's.
+
+    None where they did not come back. GraphQL, because REST gives a tag no date.
+    """
+    owner, _, name = slug.partition("/")
+    dates: dict[str, str] = {}
+    for start in range(0, len(tags), 100):
+        refs = " ".join(
+            f"t{i}:ref(qualifiedName:{json.dumps(f'refs/tags/{tag}')}){{...dated}}"
+            for i, tag in enumerate(tags[start : start + 100])
+        )
+        out = _gh(
+            [
+                "api", "graphql", "-f", f"query={TAG_DATES % refs}",
+                "-f", f"o={owner}", "-f", f"n={name}", "--jq", ".data.repository[] | select(.) | "
+                '[.name, (.target.tagger.date // .target.committedDate // "")] | @tsv',
+            ]
+        )  # fmt: skip
+        if out is None:
+            return None
+        rows = (line.partition("\t") for line in out.splitlines())
+        dates |= {tag: stamp.strip() for tag, _, stamp in rows}
+    return dates
+
+
+def tagged_between(
+    slug: str, from_tag: str, to_tag: str, released: list[str]
+) -> tuple[list[str], str]:
+    """(the versions a bump spans, newest first, as tags; why that is not known).
+
+    **From the tags, because a release is optional and a tag is not.** Until 0.64.0
+    rung 2 looked for the versions in `gap()`'s window, and for `--to` alone where that
+    was empty. mypy tags without releasing, so 2.3.1...2.4.1 was read as 2.4.1's two
+    bullets, and the section on 2.4.0, 284 lines naming its behaviour changes, was not
+    looked for (#212). Of 36 projects measured on 2026-12-25, 4 publish no release and
+    14 have tagged a version without one.
+
+    Numbered above `from_tag` and up to `to_tag`, **and tagged no later than `to_tag`**.
+    A line that is still patched passes the number alone: Django 4.2.8...5.0 would count
+    22 backports that 5.0 does not hold.
+
+    A version under two tags, a moving `v1.4` beside `v1.4.0`, is one version: the
+    released spelling, else the one written as `to_tag` is.
+    """
+    low, high = _release(from_tag), _release(to_tag)
+    if low is None or high is None:
+        odd = from_tag if low is None else to_tag
+        return [], f"-- {odd} is not a plain version, so one with no release may be missing"
+    names = tag_names(slug)
+    inside = {tag: number for tag in names if (number := _release(tag))}
+    inside = {tag: number for tag, number in inside.items() if low < number <= high}
+    # A gap of one version, the usual bump, has nothing for its date to be set against.
+    dates = tag_dates(slug, list(inside)) if len(inside) > 1 else {}
+    if not names or dates is None:
+        return [], "-- the tags did not come back, so a version with no release may be missing"
+
+    def written(tag: str) -> tuple[bool, int]:
+        return tag.startswith("v"), tag.count(".")
+
+    cut = dates.get(to_tag)
+    best: dict[tuple[int, ...], str] = {}
+    for tag, number in inside.items():
+        stamp = dates.get(tag)
+        if cut and stamp and _when(stamp) > _when(cut):
+            continue
+        if number not in best or tag in released or written(tag) == written(to_tag):
+            best[number] = tag
+    return [best[number] for number in sorted(best, reverse=True)], ""
+
+
 def gap(
-    published: list[dict[str, str]], from_tag: str, to_tag: str
+    published: list[dict[str, str]], from_tag: str, to_tag: str, tagged: Collection[str] = ()
 ) -> tuple[list[dict[str, str]], str]:
     """(the releases from `from_tag` exclusive to `to_tag` inclusive, why it is short).
 
-    Sliced out of the API's own newest-first ordering rather than by parsing
-    versions, so no PEP 440 comparison has to be right for this to be. When
-    `from_tag` has no release the slice cannot be taken and only `to_tag`'s notes
-    are gathered -- which costs prose, never the range: `compare` is a call about
-    two refs and does not consult this list at all. The fallible half of the
-    ladder is the half the finding does not rest on.
+    Sliced out of the API's own newest-first ordering, which needs both ends released,
+    plus the release of any version in `tagged`, which needs neither. Until 0.64.0 the
+    slice was all there was: with one end a tag alone, numpy 1.26.3...1.26.5 read no
+    notes over 1.26.4's, and setuptools 80.10.0...80.10.2 dropped 80.10.1's. What is
+    short here costs prose, never the range: `compare` is a call about two refs and does
+    not consult this list at all. The fallible half of the ladder is the half the
+    finding does not rest on.
 
     **The second return value is the fix for this function's own defect.** An
     empty window has three causes and they are not the same answer, but the first
@@ -631,21 +722,26 @@ def gap(
     The comment here even claimed it said so; nothing did.
     """
     tags = [row["tag"] for row in published]
+    keep = {to_tag, *tagged}
+    why = ""
     if to_tag not in tags:
-        return [], f"no published release for {to_tag}"
-    top = tags.index(to_tag)
-    if from_tag not in tags:
-        return [published[top]], f"no published release for {from_tag}; only {to_tag}'s notes"
-    bottom = tags.index(from_tag)
-    if bottom <= top:
-        # Newest-first, so `from` at or above `to` means the versions are not in
-        # the order the caller believes -- a downgrade, or a backported patch line.
-        return [], (
-            f"{from_tag} is not older than {to_tag} in the published order -- "
-            "a downgrade or a backported line, so no window can be sliced. "
-            "The commit range below is unaffected; it asks about two refs."
-        )
-    return published[top:bottom], ""
+        why = f"no published release for {to_tag}"
+    elif from_tag not in tags:
+        why = f"no published release for {from_tag}"
+        if not tagged:
+            why += f"; only {to_tag}'s notes"
+    else:
+        top, bottom = tags.index(to_tag), tags.index(from_tag)
+        if bottom <= top:
+            # Newest-first, so `from` at or above `to` means the versions are not in
+            # the order the caller believes -- a downgrade, or a backported patch line.
+            return [], (
+                f"{from_tag} is not older than {to_tag} in the published order -- "
+                "a downgrade or a backported line, so no window can be sliced. "
+                "The commit range below is unaffected; it asks about two refs."
+            )
+        keep.update(tags[top:bottom])
+    return [row for row in published if row["tag"] in keep], why
 
 
 class Changelog(NamedTuple):
@@ -1393,7 +1489,8 @@ def main() -> int:
     print()
 
     # --- rungs 1 and 2: what the project chose to say ------------------------
-    window, why = gap(published, from_tag, to_tag)
+    tagged, short = tagged_between(slug, from_tag, to_tag, tags)
+    window, why = gap(published, from_tag, to_tag, tagged)
     blocks: list[str] = []
     edits: list[str] = []
     released = {row["tag"]: row["body"] for row in window}
@@ -1413,31 +1510,54 @@ def main() -> int:
 
     found = changelog_at(slug, to_tag)
     later = changelog_at(slug, None)
-    sections = 0
+    # Where to look instead, and the versions of the gap with no section it answers for.
+    bare: dict[str, list[str]] = {}
     regenerated: list[str] = []
     if found:
         name, text, rst = found
         head_text, head_rst = (later.text, later.rst) if later else ("", rst)
-        for row in window or [{"tag": to_tag}]:
-            version = row["tag"].removeprefix("v")
+        versions = tagged or list(released) or [to_tag]
+        # A pre-release's or another line's: it has notes, so its section is looked for
+        # too, and it is not one of the versions counted.
+        others = [tag for tag in released if tag not in versions]
+        for tag in [*versions, *others]:
+            version = tag.removeprefix("v")
             body = section_for(text, version, rst)
-            if body:
-                sections += 1
-                blocks.append(f"## rung 2 -- {name}, {row['tag']}\n\n{body}")
             head_body = section_for(head_text, version, head_rst) if head_text else ""
-            notes = released.get(row["tag"], "")
+            notes = released.get(tag, "")
+            if body:
+                blocks.append(f"## rung 2 -- {name}, {tag}\n\n{body}")
+            elif tag in versions:
+                instead = ", and no release notes: rung 3 is the only record"
+                if head_body:
+                    instead = f" at {to_tag}: one written later is in the evidence file"
+                elif notes:
+                    instead = ": rung 1 has the release notes"
+                bare.setdefault(instead, []).append(tag)
             if notes and (one_source(body, notes) or one_source(head_body, notes)):
-                verbatim.append(row["tag"])
+                verbatim.append(tag)
             if head_body and head_body.strip() != body.strip():
-                regenerated.append(row["tag"])
+                note = f"**There was no section for it at {to_tag}.** This one was written later."
+                if body:
+                    regenerated.append(tag)
+                    note = (
+                        f"**This differs from the same section read at {to_tag}.** A generated\n"
+                        f"changelog is rewritten in full at every release, so the entry for one\n"
+                        f"version is a function of the ref you read it at."
+                    )
                 blocks.append(
-                    f"## rung 2 at the default branch -- {name}, {row['tag']}\n\n"
-                    f"**This differs from the same section read at {to_tag}.** A generated\n"
-                    f"changelog is rewritten in full at every release, so the entry for one\n"
-                    f"version is a function of the ref you read it at.\n\n{head_body}"
+                    f"## rung 2 at the default branch -- {name}, {tag}\n\n{note}\n\n{head_body}"
                 )
         if version_headings(text, rst):
-            print(f"rung 2 -- {name}: {sections} section(s) for the versions in the gap")
+            sections = len(versions) - sum(len(missed) for missed in bare.values())
+            whole = short or f"for the {len(versions)} version(s) in the gap"
+            print(f"rung 2 -- {name}: {sections} section(s) {whole}")
+            for instead, missed in bare.items():
+                more = len(missed) - SHOWN_VERSIONS
+                tail = f" and {more} more" if more > 0 else ""
+                print(
+                    f"         no section for {', '.join(missed[:SHOWN_VERSIONS])}{tail}{instead}"
+                )
         else:
             print(f"rung 2 -- {name} carries no version headings at all ({len(text)} bytes)")
             print("         -- a pointer or a stub, not a changelog with nothing to say;")

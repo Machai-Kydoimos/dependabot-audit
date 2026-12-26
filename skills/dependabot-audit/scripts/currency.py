@@ -23,6 +23,14 @@ every version the bot chose, and the first-file rule is wrong once, on #443.
 
 A GitHub release is dated by `published_at`, then by the tag, then by the commit
 (`common/lib/dependabot/git_cooldown_date_resolver.rb`). This reads the release.
+A `pre-commit` hook is dated the same way. 28 of the 79 hook repositories in 40 public
+configs publish no release, every `mirrors-*` among them, and there the tag's own date
+answers. REST gives a tag no date, which is why this step was left to the reader until
+0.64.0, over a command that returned none: a PR that moved only a hook printed *nothing
+moved* at exit 0 (#195). GraphQL does give one. Over 16 hook repositories it gave git's
+`creatordate` for all 2,227 tags, and by these dates the bot proposed the newest tag
+outside its window on all seven of this repository's hook PRs.
+
 The window is 3 days unless the config sets one (`DEFAULT_COOLDOWN_DAYS` in
 `updater/lib/dependabot/job.rb`), and it is measured when the bot runs, which is
 when it opens the PR. So every release above the proposal gets a label:
@@ -38,6 +46,11 @@ says which. A `Security` entry or a fix-mode fix
 in the gap takes its own row, cooldown notwithstanding. `changelog.py` and
 `vendored.py` report those.
 
+**A hook's `rev:` is not the version that runs.** That one is pinned inside the hook
+repository, so each hook is read to the tool it installs, at the old rev, the proposed
+one and the newest, and that is set against PyPI's newest. A mirror behind its tool is
+not current, and there is nothing to bump to until it tags one.
+
 It also prints what the default branch pins now, which says whether a merged PR's
 follow-up has landed (#179), and the `changelog.py` ranges the loop reads.
 
@@ -45,8 +58,8 @@ follow-up has landed (#179), and the `changelog.py` ranges the loop reads.
                 --created-at <PR's createdAt> [--default origin/<branch>]
 
 Exit status: 0 = everything the PR moves is the registry's latest. 1 = a gap, each
-release labelled and the row it selects named, or a label that is underivable and
-why. 2 = could not run.
+release labelled and the row it selects named, or what could not be placed and why.
+2 = could not run.
 Requires Python 3.11+ (tomllib), `git`, `gh`, and the network: PyPI and GitHub.
 """
 
@@ -65,6 +78,8 @@ import urllib.request
 from typing import Any, NamedTuple, NoReturn
 
 import audit
+import changelog
+import precommit
 import runners
 import vendored
 
@@ -295,24 +310,65 @@ def pypi_releases(name: str) -> list[Release]:
     return sorted(found, key=lambda r: audit._version_key(r.version))
 
 
-def github_releases(slug: str) -> list[tuple[Release, tuple[int, ...]]]:
-    """Every published, final release, dated by `published_at`, and its numbers."""
+def published(slug: str) -> list[tuple[str, str, bool]]:
+    """(tag, `published_at`, flagged as a pre-release) for every release that is out."""
     out = _gh(
         [
             "api", "--paginate", f"repos/{slug}/releases?per_page=100", "--jq",
-            ".[] | select((.draft or .prerelease) | not) | [.tag_name, .published_at] | @tsv",
+            ".[] | select(.draft | not) | [.tag_name, .published_at, .prerelease] | @tsv",
         ]
     )  # fmt: skip
     if out is None:
         raise Unreadable(f"gh api repos/{slug}/releases failed")
-    found = []
+    rows = []
     for line in out.splitlines():
-        tag, _, stamp = line.partition("\t")
-        numbers = TAG_VERSION.match(tag.strip())
-        if numbers:
+        tag, stamp, flagged = [*line.split("\t"), "", ""][:3]
+        rows.append((tag.strip(), stamp.strip(), flagged.strip() == "true"))
+    return rows
+
+
+def github_releases(slug: str) -> list[tuple[Release, tuple[int, ...]]]:
+    """Every published, final release, dated by `published_at`, and its numbers."""
+    found = []
+    for tag, stamp, flagged in published(slug):
+        numbers = TAG_VERSION.match(tag)
+        if numbers and not flagged:
             parts = tuple(int(n) for n in numbers.group(1).split("."))
-            found.append((Release(tag.strip(), when(stamp.strip()), None, False), parts))
+            found.append((Release(tag, when(stamp), None, False), parts))
     return sorted(found, key=lambda pair: pair[1])
+
+
+def numbers_of(version: str) -> tuple[int, ...] | None:
+    """A final version as four numbers, so `v1` and `v1.0.0` are one. Else None."""
+    found = TAG_VERSION.match(version)
+    if not found:
+        return None
+    parts = [int(n) for n in found.group(1).split(".")]
+    return tuple(parts + [0] * (4 - len(parts)))
+
+
+def written_as(version: str) -> tuple[str, int]:
+    """How a version is written: its prefix, and how many dots. The bot proposes a tag
+    only where both are the pin's."""
+    return version.rstrip("0123456789."), version.count(".")
+
+
+def hook_tags(slug: str, above: str = "") -> list[Release]:
+    """Every final version tag, or those numbered above one, dated as the bot dates it:
+    its release's `published_at`, else the tag's own."""
+    names = changelog.tag_names(slug)
+    floor = numbers_of(above) or ()
+    tags = [tag for tag in names if (numbers_of(tag) or ()) > floor]
+    dates = changelog.tag_dates(slug, tags)
+    if not names or dates is None:
+        raise Unreadable(f"the tags of {slug} could not be listed")
+    releases = {tag: (stamp, flagged) for tag, stamp, flagged in published(slug)} if tags else {}
+    found = []
+    for tag in tags:
+        released, flagged = releases.get(tag, ("", False))
+        if not flagged:
+            found.append(Release(tag, when(released or dates.get(tag, "")), None, False))
+    return found
 
 
 def workflow_pins(ref: str) -> dict[str, set[tuple[str, str]]]:
@@ -329,6 +385,19 @@ def workflow_pins(ref: str) -> dict[str, set[tuple[str, str]]]:
             if found:
                 pin = (found.group("ref"), found.group("comment") or "")
                 pins.setdefault(found.group("slug"), set()).add(pin)
+    return pins
+
+
+def hook_pins(ref: str, paths: list[str]) -> dict[str, set[precommit.Pin]]:
+    """{repository, as the config writes it: its pins} across these configs at `ref`."""
+    pins: dict[str, set[precommit.Pin]] = {}
+    for path in paths:
+        try:
+            found = precommit.pins(show(ref, path) or "")
+        except precommit.Unparsed as exc:
+            raise Unreadable(f"{path} at {ref} could not be read: {exc}") from exc
+        for pin in found:
+            pins.setdefault(pin.repo, set()).add(pin)
     return pins
 
 
@@ -360,6 +429,145 @@ def print_releases(
         if span and release.dated and abs(release.dated - (opened - span)) < BORDERLINE:
             print(f"  {'':<10} within an hour of the boundary: the bot's own clock decided")
     return labelled
+
+
+def print_installed(
+    slug: str, was: precommit.Pin | None, proposed: precommit.Pin, newest: Release | None
+) -> tuple[bool, list[str]]:
+    """What a hook repository installs at each end, against PyPI's newest.
+
+    (whether the tool's newest was not read or no tag reaches it, the ranges for
+    `changelog.py`). A range names the tool's versions where the repository pins one,
+    else its tags, which are the versions where the repository is its own tool.
+    """
+    try:
+        here = precommit.installs(slug, proposed.rev)
+        before = precommit.installs(slug, was.rev) if was else precommit.Installs()
+        after = precommit.installs(slug, newest.version) if newest else precommit.Installs()
+    except precommit.Unread as exc:
+        print(f"  installs: not read -- {exc}")
+        return True, []
+
+    def between(
+        old: precommit.Installs, new: precommit.Installs, old_tag: str, new_tag: str
+    ) -> str:
+        if old.name and old.name == new.name:
+            return "" if old.version == new.version else f"{new.name} {old.version} {new.version}"
+        if new.elsewhere or not numbers_of(old_tag):
+            return ""
+        return f"{slug} {old_tag} {new_tag}"
+
+    adopted = between(before, here, was.version, proposed.version) if was else ""
+    above = between(here, after, proposed.version, newest.version) if newest else ""
+    ranges = [f'"{adopted}"'] * bool(adopted) + [f'"{above} --gap"'] * bool(above)
+
+    if not here.name:
+        print(f"  installs: no PyPI package named -- {here.why}")
+        return here.elsewhere, ranges
+    old = before.version if before.name == here.name else "(not derived)" if was else "(new)"
+    line = f"  installs {here.name} {old} -> {here.version}"
+    reach = here.version
+    if newest:
+        reach = after.version if after.name == here.name else ""
+        line += f", and {reach or '(not derived)'} at {newest.version}"
+    try:
+        finals = [r.version for r in pypi_releases(here.name) if not r.yanked]
+        if not finals:
+            raise Unreadable("it lists no final release")
+        ahead = bool(reach) and audit._version_key(finals[-1]) > audit._version_key(reach)
+    except (Unreadable, ValueError) as exc:
+        print(f"{line}. PyPI's newest was not read: {exc}")
+        return True, ranges
+    print(f"{line}. PyPI's newest is {finals[-1]}")
+    if ahead:
+        print(f"  no tag installs {finals[-1]} yet, so there is nothing to bump to for it")
+    return ahead, ranges
+
+
+def report_hooks(
+    args: argparse.Namespace, opened: datetime.datetime, author: str
+) -> tuple[int, int, list[str]]:
+    """The hooks the PR moves. (how many, how many are not the latest, ranges)"""
+    code, out = _git(["diff", "--name-only", "--no-renames", "-z", args.base, args.ref])
+    if code != 0:
+        fail(f"cannot list what {args.ref} changes from {args.base}")
+    paths = [p for p in out.split("\0") if p.rpartition("/")[2] == precommit.CONFIG_FILE]
+    if not paths:
+        return 0, 0, []
+    span, why = window(args.base, "pre-commit", author)
+    print(f"\npre-commit -- window: {why}")
+    if span:
+        print(f"  boundary {at(opened - span)}: a release dated after it was inside the window")
+    print("  dates: a tag by its release's published_at, else its own, as Dependabot reads it")
+    try:
+        old, new = hook_pins(args.base, paths), hook_pins(args.ref, paths)
+    except Unreadable as exc:
+        print(f"\npre-commit: UNDERIVABLE -- {exc}")
+        return 1, 1, []
+    now = None
+    if args.default:
+        try:
+            now = hook_pins(args.default, paths)
+        except Unreadable as exc:
+            print(f"  what the default branch pins now is not known: {exc}")
+
+    moved = sorted(repo for repo in new if new[repo] - old.get(repo, set()))
+    if not moved:
+        print(
+            "\npre-commit: UNDERIVABLE -- its config changed and no `rev:` moved: `args`, or "
+            "a\nhook's `additional_dependencies`, neither of which is dated here"
+        )
+        return 1, 1, []
+    trailing = 0
+    ranges: list[str] = []
+    for repo in moved:
+        added = sorted(new[repo] - old.get(repo, set()), key=lambda p: numbers_of(p.version) or ())
+        gone = sorted(old.get(repo, set()) - new[repo], key=lambda p: numbers_of(p.version) or ())
+        proposed = added[-1]
+        slug = changelog.github_slug(repo)
+        current = ", ".join(p.version for p in gone) or "(new)"
+        head = f"{slug or repo} {current} -> {proposed.version}"
+        try:
+            if slug is None:
+                raise Unreadable("it is not a GitHub repository, and only those are read here")
+            for pin in added:
+                if numbers_of(pin.version) is None:
+                    raise Unreadable(f"the pin claims {pin.version!r}, which names no version")
+            tags = hook_tags(slug, proposed.version)
+        except Unreadable as exc:
+            trailing += 1
+            print(f"\n{head}: UNDERIVABLE -- {exc}")
+            continue
+        above: dict[tuple[int, ...], Release] = {}
+        for tag in tags:
+            key = numbers_of(tag.version) or ()
+            # A moving `v1` beside `v1.0.0` is one version, named the way the pin is.
+            if key not in above or written_as(tag.version) == written_as(proposed.version):
+                above[key] = tag
+        gap = [above[key] for key in sorted(above)]
+        if len(added) > 1:
+            print(f"\n{slug}: the PR pins {', '.join(p.version for p in added)}; read above")
+            print("the highest")
+        if not gap:
+            print(f"\n{head}: the latest")
+        else:
+            print(f"\n{head}: {len(gap)} newer release(s)")
+            labelled = print_releases(gap, opened, span)
+            odd = [r.version for r in gap if written_as(r.version) != written_as(proposed.version)]
+            if odd:
+                print(
+                    f"  {', '.join(odd)}: not written the way the pin is, so the bot offers no PR"
+                )
+            print(f"{UNLESS}{row(labelled)}")
+        unreached, found = print_installed(
+            slug, gone[0] if gone else None, proposed, gap[-1] if gap else None
+        )
+        ranges += found
+        trailing += bool(gap or unreached)
+        if now is not None:
+            there = sorted({p.version for p in now.get(repo, set())})
+            print(f"  {args.default} pins {', '.join(there) or 'nothing of it'} now")
+    return len(moved), trailing, ranges
 
 
 def main() -> int:
@@ -492,16 +700,8 @@ def main() -> int:
                 there = sorted({version_of(p) for p in now_pins.get(slug, set())})
                 print(f"  {args.default} pins {', '.join(there) or 'nothing of it'} now")
 
-    code, _ = _git(["diff", "--quiet", args.base, args.ref, "--", ".pre-commit-config.yaml"])
-    if code == 1:
-        span, why = window(args.base, "pre-commit", author)
-        print(f"\npre-commit -- window: {why}")
-        if span:
-            print(f"  boundary {at(opened - span)}: a release dated after it was inside the window")
-        print(
-            "  its hooks are not dated here: compare each hook repository's releases against\n"
-            "  the boundary by hand (references/pre-commit.md § Phase 2)"
-        )
+    hooks, behind, found = report_hooks(args, opened, author)
+    moved, trailing, ranges = moved + hooks, trailing + behind, ranges + found
 
     if ranges:
         # A gap range carries `--gap`, which the loop passes on: changelog.py then names
@@ -519,7 +719,7 @@ def main() -> int:
         print("not be placed; each names the row it selects, or why not.")
         return 1
     if not moved:
-        print("\nRESULT: NOTHING MOVED -- no uv.lock package and no workflow pin differs.")
+        print("\nRESULT: NOTHING MOVED -- no uv.lock package, workflow pin or hook `rev:` differs.")
         return 0
     print(
         f"\nRESULT: CURRENT -- the {moved} moved {noun} {'is' if moved == 1 else 'are'} the latest."

@@ -35,7 +35,8 @@ sys.path.insert(
     0, str(pathlib.Path(__file__).resolve().parent.parent / "skills/dependabot-audit/scripts")
 )
 
-from precommit import Unparsed, cli, main, parse_hooks
+import runners
+from precommit import Pin, Unparsed, cli, installs, main, parse_hooks, pins
 
 OLD_SHA = "a" * 40
 NEW_SHA = "b" * 40
@@ -408,6 +409,162 @@ class TestTheParserRefusesRatherThanGuesses(PreCommitHarness):
         self.assertEqual(report["hooks"], [])
 
 
+class TestTheConfigsPins(unittest.TestCase):
+    """#195, #213. What a repository's own config pins, which two scripts read.
+
+    The shapes are the ones 40 public configs use, 280 pins in all: a tag, bare or
+    quoted, and in 101 of them a SHA with a `# frozen:` comment beside it.
+    """
+
+    SHA = "c" * 40
+
+    def one(self, rev: str) -> Pin:
+        (pin,) = pins(f"repos:\n  - repo: https://github.com/o/r\n    rev: {rev}\n    hooks: []\n")
+        return pin
+
+    def test_a_tag_is_its_own_version(self) -> None:
+        for written in ("v1.2.3", "'v1.2.3'", '"v1.2.3"', "v1.2.3  # keep in step with uv.lock"):
+            with self.subTest(written=written):
+                self.assertEqual(
+                    self.one(written), Pin("https://github.com/o/r", "v1.2.3", "v1.2.3")
+                )
+
+    def test_a_sha_claims_the_version_beside_it(self) -> None:
+        sha = self.SHA
+        for written in (
+            f"{sha} # frozen: v6.0.0",
+            f"{sha}  # frozen: v6.0.0",
+            f'"{sha}" # frozen: v6.0.0',
+            f"{sha} # v6.0.0",
+        ):
+            with self.subTest(written=written):
+                self.assertEqual(self.one(written), Pin("https://github.com/o/r", sha, "v6.0.0"))
+        self.assertEqual(self.one(sha).version, sha, "nothing beside it, so nothing is claimed")
+
+    def test_each_rev_belongs_to_its_own_item(self) -> None:
+        """In file order, one repository twice, and what pins nothing left out. The
+        list's dashes may sit at the margin, and `repo:` need not come first."""
+        text = """\
+---
+default_language_version:
+  python: python3.12
+repos:
+# rev: v0.0.0
+- repo: local
+  hooks:
+  - id: unittest
+    entry: python3 -m unittest
+- rev: 24.1.0
+  repo: "https://github.com/psf/black-pre-commit-mirror"
+  hooks:
+  - id: black
+    entry: |
+      rev: nor-this-one
+    args:
+      - --config
+      - rev: not-this-one
+- repo: https://github.com/astral-sh/ruff-pre-commit
+  rev: v0.16.9
+  hooks: [{id: ruff-check}]
+- hooks:
+  - id: check-hooks-apply
+  repo: meta
+- repo: https://github.com/astral-sh/ruff-pre-commit
+  rev: v0.17.6
+  hooks:
+  - id: ruff-format
+ci:
+  rev: v9.9.9
+"""
+        ruff = "https://github.com/astral-sh/ruff-pre-commit"
+        self.assertEqual(
+            [(p.repo, p.rev) for p in pins(text)],
+            [
+                ("https://github.com/psf/black-pre-commit-mirror", "24.1.0"),
+                (ruff, "v0.16.9"),
+                (ruff, "v0.17.6"),
+            ],
+        )
+
+    def test_it_agrees_with_a_whole_yaml_reader(self) -> None:
+        """This repository's own config, read by `runners.load` as well. The same
+        comparison over 38 public ones is in the 0.64.0 changelog entry."""
+        root = pathlib.Path(__file__).resolve().parent.parent
+        text = (root / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+        loaded = [
+            (r["repo"], str(r["rev"])) for r in runners.load(text)["repos"] if r["repo"] != "local"
+        ]
+        self.assertGreater(len(loaded), 1)
+        self.assertEqual([(p.repo, p.rev) for p in pins(text)], loaded)
+
+    def test_no_config_pins_nothing(self) -> None:
+        """A config the PR adds has no text at the base."""
+        self.assertEqual(pins(""), [])
+
+    def test_what_it_cannot_read_raises(self) -> None:
+        """Skipped, an item reads as one that did not move."""
+        item = "repos:\n- repo: https://github.com/o/r\n"
+        for why, text in {
+            "a flow item": "repos:\n- {repo: https://github.com/o/r, rev: v1}\n",
+            "a flow list": "repos: [{repo: https://github.com/o/r, rev: v1}]\n",
+            "an alias": item + "  rev: *ruff\n",
+            "a value on the next line": item + "  rev:\n    v1\n",
+            "no rev": item + "  hooks: []\n",
+            "two revs": item + "  rev: v1\n  rev: v2\n",
+            "no repo": "repos:\n- rev: v1\n",
+            "a dedent": item + " rev: v1\n",
+            "no repos list": "- repo: https://github.com/o/r\n  rev: v1\n",
+        }.items():
+            with self.subTest(why=why), self.assertRaises(Unparsed):
+                pins(text)
+
+
+class TestThePackageAHookInstalls(PreCommitHarness):
+    """#195, #213. One PyPI name and version, or why there is none."""
+
+    def at(self, **files: dict[str, str]) -> Any:
+        with mock.patch("precommit._gh", self._fake_gh(**files)):
+            return installs("o/r", "v1")
+
+    def test_a_mirror_names_its_package_in_either_file(self) -> None:
+        got = self.at(hooks={"v1": RUFF_OLD}, pyproject={"v1": PYPROJECT % "0.17.6"})
+        self.assertEqual((got.name, got.version, got.why), ("ruff", "0.17.6", ""))
+        got = self.at(hooks={"v1": MYPY_OLD}, setup={"v1": SETUP_PY % "2.4.1"})
+        self.assertEqual((got.name, got.version, got.why), ("mypy", "2.4.1", ""))
+
+    def test_a_node_hook_is_not_a_pypi_package(self) -> None:
+        """`prettier` is a name on both registries, and only one of them is meant."""
+        hooks = (
+            "- id: prettier\n  entry: prettier --write\n  language: node\n"
+            '  additional_dependencies: ["prettier@3.1.0"]\n'
+        )
+        got = self.at(hooks={"v1": hooks})
+        self.assertEqual((got.name, got.version), ("", ""))
+        self.assertIn("prettier 3.1.0", got.why)
+        self.assertIn("node", got.why)
+
+    def test_a_hook_repository_that_is_its_own_tool_names_no_package(self) -> None:
+        got = self.at(hooks={"v1": RUFF_OLD})
+        self.assertEqual((got.name, got.version), ("", ""))
+        self.assertIn("was not established", got.why)
+
+    def test_a_loose_requirement_names_no_version(self) -> None:
+        pyproject = '[project]\nname = "black"\ndependencies = ["click>=8.0.0"]\n'
+        got = self.at(hooks={"v1": RUFF_OLD}, pyproject={"v1": pyproject})
+        self.assertEqual((got.name, got.version), ("", ""))
+        self.assertIn("not decided by this rev", got.why)
+
+    def test_what_is_not_a_name_and_a_version_is_refused(self) -> None:
+        """Somebody else's file, and what it names reaches `uvx`, a URL and a command
+        line the output prints."""
+        for spec in ("ruff==$(id)", "../ruff==1.0", "ruff==`id`", "ruff==1.0'"):
+            with self.subTest(spec=spec):
+                pyproject = f'[project]\nname = "x"\ndependencies = ["{spec}"]\n'
+                got = self.at(hooks={"v1": RUFF_OLD}, pyproject={"v1": pyproject})
+                self.assertEqual((got.name, got.version), ("", ""))
+                self.assertTrue(got.why)
+
+
 class TestTheRankingErrsNoisy(PreCommitHarness):
     """Which fields make this exit 1, and which direction an unknown one goes."""
 
@@ -484,6 +641,34 @@ class TestFailureIsNotAFinding(PreCommitHarness):
         code, _, err = self._run(self._fake_gh(hooks={"v1": RUFF_OLD}, shas={"v1": OLD_SHA}))
         self.assertEqual(code, 2, "a rev naming nothing is not a behaviour change")
         self.assertIn("did not resolve", err)
+
+    def test_a_file_that_did_not_come_back_is_not_a_file_that_is_not_there(self) -> None:
+        """A 404 says so in the body `gh` prints. A rate limit or a dropped connection
+        read the same way, and the run ended in `RESULT: CLEAN` at exit 0 over two files
+        nobody had seen. The bodies are what `gh api` printed on 2026-12-25."""
+        answers = self._fake_gh(hooks={"v1": RUFF_OLD, "v2": RUFF_OLD})
+        limited = '{\n  "message": "API rate limit exceeded",\n  "status": "403"\n}'
+        for body in (limited, ""):
+            with self.subTest(body=body):
+                code, out, err = self._run(
+                    lambda args, body=body: (
+                        (1, body) if "/contents/" in " ".join(args) else answers(args)
+                    ),
+                    entry=cli,
+                )
+                self.assertEqual(code, 2)
+                self.assertNotIn("CLEAN", out)
+                self.assertIn("did not come back", err)
+
+    def test_a_missing_file_is_still_missing(self) -> None:
+        """Both spellings of it: no such file, and no such ref."""
+        answers = self._fake_gh(hooks={"v1": RUFF_OLD, "v2": RUFF_OLD})
+        gone = '{"message":"No commit found for the ref v1","status":"404"}'
+        code, out, _ = self._run(
+            lambda args: (1, gone) if "setup.py" in " ".join(args) else answers(args)
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("was not established", out)
 
     def test_an_unexpected_exception_exits_two_not_one(self):
         def boom(_args: list[str]) -> tuple[int, str]:

@@ -289,6 +289,29 @@ class TestARungThatAnsweredCanStillBeIncomplete(unittest.TestCase):
 
 
 @live
+class TestAGapHoldsEveryVersionTagged(unittest.TestCase):
+    """#212. This repository's #205 adopted mypy 2.4.0 and 2.4.1 in one bump. mypy
+    publishes no release, so until 0.64.0 the script looked for 2.4.1's section alone,
+    and the feature release's was never read."""
+
+    SCRIPT = Path(__file__).resolve().parent.parent / "skills/dependabot-audit/scripts/changelog.py"
+
+    def test_both_of_205s_mypy_versions_are_read(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            run = subprocess.run(
+                [sys.executable, str(self.SCRIPT), "--scratch", scratch,
+                 "--package", "mypy", "--from", "2.3.1", "--to", "2.4.1"],
+                capture_output=True, text=True, timeout=300, check=False,
+            )  # fmt: skip
+            self.assertNotEqual(run.returncode, 2, run.stderr)
+            (evidence,) = Path(scratch).iterdir()
+            read = re.findall(r"(?m)^## rung 2 -- CHANGELOG\.md, (\S+)$", evidence.read_text())
+            self.assertIn("Native Parser Enabled by Default", evidence.read_text())
+        self.assertEqual(read, ["v2.4.1", "v2.4.0"])
+        self.assertIn("2 section(s) for the 2 version(s) in the gap", run.stdout)
+
+
+@live
 class TestTheOnlyProseCanBeReStructuredTextOverTilde(unittest.TestCase):
     """#177. pyca/cryptography publishes no GitHub releases, so its changelog is
     the only prose there is, and it heads each version over `~`. Until 0.58.0 the

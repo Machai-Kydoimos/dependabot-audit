@@ -28,8 +28,10 @@ import io
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from typing import Any
 from unittest import mock
@@ -155,17 +157,25 @@ class TestTheDocumentedCommandsActuallyRun(unittest.TestCase):
             line, shell=True, capture_output=True, text=True, timeout=120, check=False
         )
 
-    def test_the_pypi_currency_one_liner_runs(self):
-        """Phase 2's, and the cooldown subtraction depends on its timestamp."""
-        got = self._run(
-            self._line_after(
-                "python3 -c 'import json,sys,urllib.request as u; d=json.load", ("<pkg>", "ruff")
-            )
-        )
-        self.assertEqual(got.returncode, 0, got.stderr[:400])
-        self.assertRegex(got.stdout, r"latest=\d+\.\d+", got.stdout)
-        self.assertIn("published=", got.stdout)
-        self.assertIn("yanked=", got.stdout)
+    def test_the_changelog_loop_reads_both_kinds_of_range(self) -> None:
+        """Phase 2's, over a tool on PyPI and a hook repository that is its own tool,
+        as `currency.py` prints each."""
+        blocks = re.findall(r"```bash\n(.*?)```", self.REF.read_text(encoding="utf-8"), re.S)
+        (loop,) = [block for block in blocks if "/changelog.py" in block]
+        placeholder = "<currency.py's changelog.py ranges, adopted and gap>"
+        self.assertIn(placeholder, loop)
+        ranges = '"mypy 2.3.0 2.3.1" "PyCQA/isort 5.10.1 5.11.0 --gap"'
+        with tempfile.TemporaryDirectory() as scratch:
+            scripts = self.REF.parent.parent / "scripts"
+            pathlib.Path(scratch, "phase0.env").write_text(f"SCRIPTS={scripts}\n")
+            got = subprocess.run(
+                ["bash", "-c", loop.replace(placeholder, ranges)],
+                capture_output=True, text=True, timeout=120, check=False,
+                env={**os.environ, "SCRATCH": scratch},
+            )  # fmt: skip
+        read = re.findall(r"^repo:  (\S+)", got.stdout, re.M)
+        self.assertEqual(read, ["python/mypy", "PyCQA/isort"], got.stdout + got.stderr)
+        self.assertEqual(len(re.findall(r"^changelog exit: [01]$", got.stdout, re.M)), 2)
 
     def test_the_osv_batch_one_liner_runs_over_a_gap(self):
         got = self._run(

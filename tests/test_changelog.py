@@ -73,6 +73,7 @@ from changelog import (
     reconciled,
     resolve_repo,
     section_for,
+    tagged_between,
     valid_slug,
     version_headings,
 )
@@ -369,8 +370,18 @@ Thanks to all mypy contributors who contributed to this release:
 """
 
 
+# The same file at v2.4.1, recorded 2026-12-25: 2.4.1 nests inside `## Mypy 2.4` too.
+MYPY_241_EXCERPT = MYPY_24_EXCERPT.replace(
+    "Mypy now uses the new native parser by default. It's based on the Ruff\n",
+    "Mypy now uses the new native parser by default. It's based on the Ruff\n\n"
+    "### Mypy 2.4.1\n\n"
+    "- Process overloads as a whole in two-phase type checking (Ivan Levkivskyi, PR "
+    "[22231](https://github.com/python/mypy/pull/22231))\n",
+)
+
+
 class Repo:
-    """One repository as the five calls in `changelog.py` see it."""
+    """One repository as the six calls in `changelog.py` see it."""
 
     def __init__(
         self,
@@ -398,6 +409,12 @@ class Repo:
         self.tags = tags or [tag for tag, _ in (releases or [])]
         self.files = files or {}
         self.commits = commits or []
+        # tag -> when it was made, where a test needs them apart. A tagger's own offset
+        # is what GitHub returns for an annotated tag.
+        self.tagged: dict[str, str] = {}
+        # The tag list does not come back, while each tag still resolves on its own.
+        self.tags_fail = False
+        self.dates_fail = False
 
     @property
     def files_at_head(self) -> dict[str, str]:
@@ -411,6 +428,8 @@ def fake_gh(repo: Repo, log: list[str] | None = None) -> Any:
     under test in half these cases: a call that failed must never be readable as
     an answer that was empty.
     """
+
+    o, n = repo.slug.split("/")
 
     def fake(args: list[str]) -> str | None:
         joined = " ".join(args)
@@ -434,6 +453,13 @@ def fake_gh(repo: Repo, log: list[str] | None = None) -> Any:
             )
         if "/git/ref/tags/" in joined:
             return "{}" if joined.rsplit("/", 1)[-1] in repo.tags else None
+        if f"repos/{repo.slug}/git/matching-refs/tags/" in joined:
+            return None if repo.tags_fail else "".join(f"refs/tags/{tag}\n" for tag in repo.tags)
+        if "graphql" in args and [f"o={o}", f"n={n}"] == [a for a in args if a[:2] in ("o=", "n=")]:
+            # A ref the query names and the repository lacks comes back null.
+            asked = [t for t in re.findall(r'"refs/tags/([^"]+)"', joined) if t in repo.tags]
+            made = {tag: repo.tagged.get(tag, "2026-08-26T00:00:00Z") for tag in asked}
+            return None if repo.dates_fail else "".join(f"{t}\t{at}\n" for t, at in made.items())
         if "/compare/" in joined:
             return "\n".join(json.dumps(m) for m in repo.commits)
         # No `?ref=` means the default branch, which is a different document.
@@ -1955,8 +1981,7 @@ class TestTheChangelogSectionSurvivesItsOwnHeading(ChangelogHarness):
         self.assertEqual(section_for("## 2.4\n\n- x\n", "2.4.0rc1"), "")
 
     def test_rung_2_reads_the_section_451_missed(self):
-        """Driven through `main()`, with mypy's real shape: no GitHub releases, so
-        rung 2 reads `--to`'s section and nothing else."""
+        """Driven through `main()`, with mypy's real shape: no GitHub releases."""
         repo = Repo(
             "python/mypy",
             releases=[],
@@ -1965,7 +1990,7 @@ class TestTheChangelogSectionSurvivesItsOwnHeading(ChangelogHarness):
             commits=["Finalize mypy 2.4 changelog (#22080)"],
         )
         _, out, evidence = self.run_main(repo, "--from", "2.3.1", "--to", "2.4.0")
-        self.assertIn("rung 2 -- CHANGELOG.md: 1 section(s) for the versions in the gap", out)
+        self.assertIn("rung 2 -- CHANGELOG.md: 1 section(s) for the 1 version(s) in the gap", out)
         self.assertIn("Native Parser Enabled by Default", evidence)
 
     def test_the_section_stops_at_the_next_heading_of_its_level(self):
@@ -1977,6 +2002,245 @@ class TestTheChangelogSectionSurvivesItsOwnHeading(ChangelogHarness):
         self.assertIn("Gherkin", found)
         self.assertNotIn("stdin-batch", found, "0.2.61's entry leaked into 0.2.62's section")
         self.assertEqual(len([ln for ln in found.splitlines() if ln.startswith("## ")]), 1)
+
+
+class TestEveryVersionInTheGapIsAskedFor(ChangelogHarness):
+    """#212. Rung 2 looked for the versions that had a GitHub release, and for `--to`
+    alone where there was none.
+
+    So for a project that tags without releasing, which is mypy, a gap of two versions
+    was read as one. `1 section(s) for the versions in the gap` said so to nobody: the
+    count had nothing beside it. The versions come from the tags now, and one with no
+    section is named.
+    """
+
+    def sections(self, repo: Repo, old: str, new: str) -> tuple[str, list[str]]:
+        """(what rung 2 printed, the tags whose sections went into the evidence)."""
+        _, out, evidence = self.run_main(repo, "--from", old, "--to", new)
+        said = out[out.index("rung 2 --") : out.index("rung 3 --")]
+        return said, re.findall(r"^## rung 2 -- \S+, (\S+)$", evidence, re.M)
+
+    def test_205s_gap_is_two_versions_and_both_are_read(self) -> None:
+        repo = Repo(
+            "python/mypy",
+            tags=["v2.5.0", "v2.4.1", "v2.4.0", "v2.3.1", "v2.3.0"],
+            files={"CHANGELOG.md": MYPY_241_EXCERPT},
+            commits=["Finalize mypy 2.4 changelog (#22080)"],
+        )
+        said, read = self.sections(repo, "2.3.1", "2.4.1")
+        self.assertIn("2 section(s) for the 2 version(s) in the gap", said)
+        self.assertEqual(read, ["v2.4.1", "v2.4.0"], "newest first, and neither end's neighbour")
+
+    def released(self, *versions: str, tags: list[str] | None = None) -> Repo:
+        """A project that publishes `versions`, newest first, with a section for each tag."""
+        tags = tags if tags is not None else list(versions)
+        return Repo(
+            "o/r",
+            releases=[(v, "notes") for v in versions],
+            tags=tags,
+            files={"CHANGELOG.md": "".join(f"## {t}\n\n- change {t}\n\n" for t in tags)},
+            commits=["fix: x"],
+        )
+
+    def test_a_version_tagged_between_two_releases_is_read(self) -> None:
+        """The window said 1.3 and 1.1, and nothing said 1.2 had been left out."""
+        repo = self.released("v1.3", "v1.1", "v1.0", tags=["v1.3", "v1.2", "v1.1", "v1.0"])
+        _, read = self.sections(repo, "1.0", "1.3")
+        self.assertEqual(read, ["v1.3", "v1.2", "v1.1"])
+
+    def test_a_version_with_no_section_is_named(self) -> None:
+        """ruff at 0.17.6 has moved 0.16.10 to `changelogs/`, and read `7 section(s)`
+        over eight versions. Its release notes are in rung 1, so there is nothing to
+        go and fetch."""
+        repo = self.released("0.17.0", "0.16.10", "0.16.9")
+        repo.files["CHANGELOG.md"] = "## 0.17.0\n\n- new\n\n## 0.16.x\n\nSee changelogs/0.16.x\n"
+        said, read = self.sections(repo, "0.16.9", "0.17.0")
+        self.assertIn("1 section(s) for the 2 version(s) in the gap", said)
+        self.assertIn("no section for 0.16.10: rung 1 has the release notes", said)
+        self.assertEqual(read, ["0.17.0"])
+
+    def test_a_version_no_prose_covers_is_named(self) -> None:
+        """Tagged, never released, and not in the changelog."""
+        repo = self.released("v2.0", "v1.0", tags=["v2.0", *(f"v1.{n}" for n in range(12, -1, -1))])
+        repo.files["CHANGELOG.md"] = "## v2.0\n\n- change\n"
+        said, _ = self.sections(repo, "1.0", "2.0")
+        self.assertIn("1 section(s) for the 13 version(s) in the gap", said)
+        self.assertRegex(
+            said,
+            r"no section for v1\.12, v1\.11, .*, v1\.3 and 2 more, and no release notes: "
+            r"rung 3 is the only record",
+        )
+        self.assertNotIn("rung 1 has", said)
+
+    def test_a_section_written_after_the_tag_is_where_to_look(self) -> None:
+        """mypy 2.3.0...2.3.1. The changelog at v2.3.1 does not name 2.3.1 and the
+        default branch's does, so the run said the two sections DIFFER and that both
+        were in the evidence file. There is one."""
+        repo = Repo(
+            "python/mypy",
+            tags=["v2.3.1", "v2.3.0"],
+            files={"CHANGELOG.md": "## Mypy 2.3\n\n- before the patch\n"},
+            files_at_head={"CHANGELOG.md": MYPY_24_EXCERPT},
+            commits=["Bump version to 2.3.1"],
+        )
+        said, read = self.sections(repo, "2.3.0", "2.3.1")
+        self.assertIn("0 section(s) for the 1 version(s) in the gap", said)
+        self.assertIn(
+            "no section for v2.3.1 at v2.3.1: one written later is in the evidence file", said
+        )
+        self.assertNotIn("DIFFERS", said)
+        self.assertEqual(read, [])
+        _, _, evidence = self.run_main(repo, "--from", "2.3.0", "--to", "2.3.1")
+        self.assertIn("## rung 2 at the default branch -- CHANGELOG.md, v2.3.1", evidence)
+        self.assertIn("There was no section for it at v2.3.1", evidence)
+        self.assertNotIn("This differs from", evidence)
+
+    def test_versions_are_placed_as_numbers(self) -> None:
+        """GitHub lists tags by name, so 0.9.0 comes back before 0.12.0."""
+        tags = ["v0.9.0", "v0.8.0", "v0.2.0", "v0.12.0", "v0.11.0", "v0.10.0"]
+        _, read = self.sections(self.released(tags=tags), "0.8.0", "0.11.0")
+        self.assertEqual(read, ["v0.11.0", "v0.10.0", "v0.9.0"])
+
+    def test_a_version_tagged_twice_is_read_once(self) -> None:
+        """A moving `v1.4` beside `v1.4.0`, and a project that changed its prefix."""
+        repo = self.released(tags=["v1.4.1", "v1.4", "v1.4.0", "1.4.0", "v1.3.0"])
+        said, read = self.sections(repo, "1.3.0", "1.4.1")
+        self.assertEqual(read, ["v1.4.1", "v1.4.0"])
+        self.assertIn("2 section(s) for the 2 version(s)", said)
+
+    def test_of_two_tags_for_a_version_the_released_one_is_read(self) -> None:
+        """The other spelling has no notes to set beside the section, and would leave
+        the released one to be read a second time."""
+        repo = self.released("v2.0.0", "1.9.0", tags=["v2.0.0", "v1.9.0", "1.9.0", "1.8.0"])
+        said, read = self.sections(repo, "1.8.0", "2.0.0")
+        self.assertEqual(read, ["v2.0.0", "1.9.0"])
+        self.assertIn("2 section(s) for the 2 version(s) in the gap", said)
+
+    def test_a_pre_release_with_no_section_is_not_a_version_short(self) -> None:
+        repo = self.released("v2.0.0", "v2.0.0rc1", "v1.0.0")
+        repo.files["CHANGELOG.md"] = "## v2.0.0\n\n- change\n"
+        said, _ = self.sections(repo, "1.0.0", "2.0.0")
+        self.assertIn("1 section(s) for the 1 version(s) in the gap", said)
+        self.assertNotIn("no section for", said)
+
+    def test_a_target_that_is_not_a_plain_version_says_so(self) -> None:
+        repo = self.released("v2.0.0rc1", "v1.0.0", tags=["v2.0.0rc1", "v1.5.0", "v1.0.0"])
+        said, read = self.sections(repo, "1.0.0", "2.0.0rc1")
+        self.assertEqual(read, ["v2.0.0rc1"])
+        self.assertIn(
+            "-- v2.0.0rc1 is not a plain version, so one with no release may be missing", said
+        )
+        self.assertNotIn("in the gap", said)
+
+    def asked(self, repo: Repo, old: str, new: str) -> tuple[list[str], list[list[str]]]:
+        """(the versions found, the tags each date query named)."""
+        log: list[str] = []
+        with mock.patch("changelog._gh", fake_gh(repo, log)):
+            found, why = tagged_between(repo.slug, old, new, [])
+        self.assertEqual(why, "")
+        dated = [re.findall(r'"refs/tags/([^"]+)"', call) for call in log if "graphql" in call]
+        return found, dated
+
+    def test_dates_are_asked_for_the_gap_alone(self) -> None:
+        """boto3 has 2,184 tags, and paging through all of them for their dates took 12 s
+        a call. Their names are one call."""
+        repo = self.released(
+            tags=[f"1.{minor}.{patch}" for minor in range(9) for patch in range(9)]
+        )
+        found, dated = self.asked(repo, "1.7.7", "1.8.1")
+        self.assertEqual(found, ["1.8.1", "1.8.0", "1.7.8"])
+        self.assertEqual([sorted(names) for names in dated], [["1.7.8", "1.8.0", "1.8.1"]])
+
+    def test_no_date_is_asked_for_a_gap_of_one(self) -> None:
+        """The usual bump. There is nothing for the target's date to be compared with."""
+        found, dated = self.asked(self.released(tags=["v1.1", "v1.0", "v0.9"]), "v1.0", "v1.1")
+        self.assertEqual((found, dated), (["v1.1"], []))
+
+    def test_a_gap_past_a_hundred_versions_is_dated_whole(self) -> None:
+        """GraphQL refuses a query with too many nodes, so they are asked in hundreds."""
+        repo = self.released(tags=[f"1.0.{patch}" for patch in range(251)])
+        found, dated = self.asked(repo, "1.0.0", "1.0.250")
+        self.assertEqual(len(found), 250)
+        self.assertEqual([len(names) for names in dated], [100, 100, 50])
+
+    def test_dates_that_did_not_come_back_are_said(self) -> None:
+        """By number alone a later backport would count, so it is not guessed."""
+        repo = self.released(tags=["v1.2.0", "v1.1.0", "v1.0.0"])
+        repo.dates_fail = True
+        said, read = self.sections(repo, "1.0.0", "1.2.0")
+        self.assertEqual(read, ["v1.2.0"])
+        self.assertIn("did not come back", said)
+
+    def test_a_backport_tagged_after_the_target_is_not_in_the_gap(self) -> None:
+        """Django 4.2.8...5.0. 4.2 was patched for two more years, and by number alone
+        22 of those releases sit inside the bump. 5.0 holds none of them."""
+        repo = self.released("4.2.10", "4.2.9", "5.0", "4.2.8")
+        repo.files["CHANGELOG.md"] = "## 5.0\n\n- five\n"
+        repo.tagged = {
+            "5.0": "2023-12-05T01:00:00Z",
+            "4.2.8": "2023-12-04T08:34:50Z",
+            # Later than 5.0 by the clock, and earlier as text.
+            "4.2.9": "2023-12-04T23:00:00-07:00",
+            "4.2.10": "2024-02-06T14:00:00Z",
+        }
+        said, read = self.sections(repo, "4.2.8", "5.0")
+        self.assertIn("1 section(s) for the 1 version(s) in the gap", said)
+        self.assertNotIn("no section for", said)
+        self.assertEqual(read, ["5.0"])
+
+    def rung_1(self, repo: Repo, old: str, new: str) -> tuple[str, list[str]]:
+        """(what rung 1 printed, the tags whose notes went into the evidence)."""
+        _, out, evidence = self.run_main(repo, "--from", old, "--to", new)
+        said = out[out.index("rung 1 --") : out.index("rung 2 --")]
+        return said, re.findall(r"^## rung 1 -- release notes, (\S+)", evidence, re.M)
+
+    def test_an_unreleased_target_does_not_cost_the_notes_between(self) -> None:
+        """numpy 1.26.3...1.26.5: 1.26.5 is a tag alone, so the run read `0 release(s)
+        in the gap` over 1.26.4's notes."""
+        repo = self.released("v1.26.4", "v1.26.3", tags=["v1.26.5", "v1.26.4", "v1.26.3"])
+        said, read = self.rung_1(repo, "1.26.3", "1.26.5")
+        self.assertIn("1 release(s) in the gap", said)
+        self.assertIn("(no published release for v1.26.5)", said)
+        self.assertEqual(read, ["v1.26.4"])
+
+    def test_an_unreleased_start_does_not_either(self) -> None:
+        """setuptools 80.10.0...80.10.2 read `only v80.10.2's notes`."""
+        repo = self.released(
+            "v80.10.2", "v80.10.1", "v80.9.0", tags=["v80.10.2", "v80.10.1", "v80.10.0", "v80.9.0"]
+        )
+        said, read = self.rung_1(repo, "80.10.0", "80.10.2")
+        self.assertEqual(read, ["v80.10.2", "v80.10.1"])
+        self.assertIn("(no published release for v80.10.0)", said)
+        self.assertNotIn("only", said)
+
+    def test_a_release_published_late_keeps_its_notes(self) -> None:
+        """The window is a slice of the published order, and 1.1.0's release was
+        written after 1.2.0's."""
+        repo = self.released("v1.1.0", "v1.2.0", "v1.0.0")
+        _, read = self.rung_1(repo, "1.0.0", "1.2.0")
+        self.assertEqual(sorted(read), ["v1.1.0", "v1.2.0"])
+
+    def test_a_released_pre_release_keeps_its_section(self) -> None:
+        """Its notes are in the window, so its section is still looked for. It is not
+        one of the versions the gap counts."""
+        repo = self.released("v2.0.0", "v2.0.0rc1", "v1.0.0")
+        said, read = self.sections(repo, "1.0.0", "2.0.0")
+        self.assertEqual(read, ["v2.0.0", "v2.0.0rc1"])
+        self.assertIn("1 section(s) for the 1 version(s) in the gap", said)
+
+    def test_a_tag_list_that_failed_says_so(self) -> None:
+        repo = self.released(tags=["v1.2.0", "v1.1.0", "v1.0.0"])
+        repo.tags_fail = True
+        said, read = self.sections(repo, "1.0.0", "1.2.0")
+        self.assertEqual(read, ["v1.2.0"])
+        self.assertIn("the tags did not come back", said)
+        self.assertNotIn("in the gap", said, "how many versions the gap holds was not read")
+
+    def test_a_backported_line_still_reads_its_target(self) -> None:
+        """`--from` above `--to`: no version is between them, and `--to` is still read."""
+        said, read = self.sections(self.released("v3.0.0", "v1.0.0"), "3.0.0", "1.0.0")
+        self.assertEqual(read, ["v1.0.0"])
+        self.assertIn("1 section(s) for the 1 version(s)", said)
 
 
 class TestTheMarkerRanksAndTheCapCutsTheTail(ChangelogHarness):
