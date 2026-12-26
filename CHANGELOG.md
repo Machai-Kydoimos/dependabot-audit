@@ -11,7 +11,7 @@ patch.
 
 ## [Unreleased]
 
-## [0.64.0] — 2026-12-25
+## [0.64.0] — 2026-12-27
 
 A `pre-commit` bump now gets the same scripted answers as a `uv.lock` one. The command
 that reads its revs printed nothing for a config at the root (#194); `currency.py` said
@@ -170,15 +170,15 @@ turns a tuple in `__all__` into a string.
 
 Two findings for a later version. Neither moved the verdict:
 
-- **`rulecheck.py` calls `RUF100` inert in a repository that runs it**, and has since
-  0.61.0. Its forced run is `--select RUF100`, which turns every other rule off, so each
-  `noqa` that suppresses one reads as unused, 44 of them here. The audit caught it with a
-  probe of its own. Tried with `--extend-select` for that rule, the script has it live here
-  and inert in `fpga-board-sim`, which is right for both.
-- **`changelog.py`'s list of fix-mode lines misses one worded as `RUF068`'s is**, *"Avoid
-  turning a `__all__` tuple into a parenthesized expression"*. The audit found it in the
-  prose. Six bullets in ruff 0.14 to 0.17 are worded so and not listed, and all six change
-  what a fix writes.
+- **`rulecheck.py` calls `RUF100` inert in a repository that runs it** (#220), and has
+  since 0.61.0. Its forced run is `--select RUF100`, which turns every other rule off, so
+  each `noqa` that suppresses one reads as unused, 44 of them here. The audit caught it
+  with a probe of its own. Tried with `--extend-select` for that rule, the script has it
+  live here and inert in `fpga-board-sim`, which is right for both.
+- **`changelog.py`'s list of fix-mode lines misses one worded as `RUF068`'s is** (#221),
+  *"Avoid turning a `__all__` tuple into a parenthesized expression"*. The audit found it
+  in the prose. Seven bullets in ruff 0.14 to 0.17 are worded so and not listed: six
+  change what a fix writes, and one what `ruff format` writes.
 
 ## [0.63.0] — 2026-12-25
 
