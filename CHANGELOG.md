@@ -153,7 +153,22 @@ A comment can also get no answer. Four of the seven sent there got none, the las
 42 minutes and the first two in 14 hours. One of those, sent again, was carried out in
 under a minute.
 
-No model has followed this version yet: no whole audit has run on it.
+**A whole audit** of the three-ecosystem PR, by a fresh session in a fresh clone on this
+version: merge as-is, confidence medium, for $2.29. It ran each ecosystem's own checks,
+gave the PR one verdict, and counted six pins where the PR's title says two updates.
+`changelog.py` named `RUF068` to it, which 0.64.0's script leaves out of the same range.
+An earlier run, cut off by a usage limit after $1.85, wrote no report.
+
+Two findings for a later version. Neither moved the verdict, though the first is why the
+confidence is not high:
+
+- **`precommit.py` calls `pre-commit/pre-commit-hooks` "NOT PyPI"**, and has since 0.38.0.
+  It reads the `language` of every hook in the repository, and two there are `fail`, which
+  installs nothing. The two hooks that PR uses are `python`. So the audit reported the
+  package as unchecked, as the script told it to. OSV lists nothing for either version.
+- **`audit.py` says a release dropped wheels when only the order of their tags changed**,
+  and has since 0.45.0. ruff 0.17.7 wrote the two platform tags of six wheels the other
+  way round, and lost none. The audit's report left the line out.
 
 ## [0.64.0] — 2026-12-27
 
