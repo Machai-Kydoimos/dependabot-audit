@@ -90,6 +90,71 @@ own fix (*MD007 fix*). They add 11 of rumdl's 4,043 entries, 9 of them right, an
 black's 1,040, all right. An entry whose own scope is `ci`, `docs`, `playground`,
 `release`, `schema` or `wasm` is no longer listed.
 
+### Mutation
+
+Each of 62 mutants failed its named test, beside a control that passed.
+
+- **Several ecosystems (#192), 41.** The least severe answer taken, or `underivable` over
+  `beyond`; a file no ecosystem claims not judged; a workflow or a hook config judged by
+  its name alone; `pyproject.toml` always the lockfile's, or never; an unread file hiding
+  a line beyond the pin, or read as clean; one ecosystem named of several; the handoff's
+  value unquoted. In the prose: one section read of several; a **Hold** that does not say
+  which, whose command takes every file or the whole old one, that leaves the PR open, or
+  that says every later update waits; and a hook repository asked of PyPI.
+- **ruff's labels (#221), 19.** Each of the four labels unread; the labels asked of another
+  project, or outside write mode; another repository's pull request taken for ruff's; a
+  failed call unsaid; a second batch not asked for; and each new wording dropped.
+- **`RUF100` (#220), 2.** Forced on alone, and every rule forced on beside the rest.
+
+Three survived a first run. Each was a test that asked too little, and asks for more now.
+
+### Replayed
+
+0.64.0's scripts beside these.
+
+**`discover.py`**:
+
+| PR | 0.64.0 | 0.65.0 |
+|---|---|---|
+| the throwaway repository's two-ecosystem PR | `beyond`, exit 1 | **`clean`**, both named, exit 0 |
+| its three-ecosystem PR | `beyond`, exit 1 | **`clean`**, all three named, exit 0 |
+| 54 bot PRs of `fpga-board-sim` and this repository | | the same answer on each |
+| those joined in 851 pairs, as one PR | `beyond` on each | 826 `clean`, and 25 `beyond` for a half that is so alone |
+| 45 public multi-ecosystem PRs | `beyond` on the 3 that mix only covered ecosystems | those 3 `clean`; 8 more name the covered part beside what stops them |
+
+On the three-ecosystem PR, `audit.py`, `currency.py`, `pipaudit.py`, `vendored.py`,
+`precommit.py`, `runners.py`, `rulecheck.py` and `ci_state.py` each read the part it is
+for, the changelog loop read all three ranges, and `exercised.py` found that CI had run
+every changed file.
+
+**`changelog.py --write-mode`**, by lines listed:
+
+| Range | 0.64.0 | 0.65.0 |
+|---|---|---|
+| ruff 0.17.7 → 0.17.8 | 3 | 3, with `RUF068` in and a parser fix out |
+| ruff 0.17.3 → 0.17.7 | 15 | 16: nine in, eight out |
+| ruff 0.16.10 → 0.17.2 | 13 | 15: three in, one out |
+| rumdl 0.2.78 → 0.3.0 | 64 | 66: `MD022` and `MD035` in |
+| rumdl 0.3.0 → 0.4.2 | 47 | 45: a `docs:` and a `schema:` entry out |
+| black 25.9.0 → 26.3.1 | 6 | the same 6 |
+
+**`rulecheck.py`**, asked about `RUF100`: on #206 it is live, where 0.64.0 said the config
+does not run it. On `fpga-board-sim` #489 and #495, which do not run it, the count of what
+it would report falls from 76 to 42.
+
+The issue asked whether Dependabot proposes the rest of a group again at once after
+`@dependabot ignore`. On a group's PR in the throwaway repository it did not. It stored
+the request within two seconds and ran the group's jobs again, but two of the three put
+their updates off as before. After 44 minutes no new PR had opened, and the old one was
+still open with the ignored update in it, though its own text says the command closes it.
+Closing it stays the advice.
+
+A comment can also get no answer. Four of the seven sent there got none, the last two in
+42 minutes and the first two in 14 hours. One of those, sent again, was carried out in
+under a minute.
+
+No model has followed this version yet: no whole audit has run on it.
+
 ## [0.64.0] — 2026-12-27
 
 A `pre-commit` bump now gets the same scripted answers as a `uv.lock` one. The command
