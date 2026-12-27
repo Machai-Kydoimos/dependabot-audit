@@ -122,6 +122,8 @@ class Tool:
         skips_code_block_tools: bool = True,
         config_preview: bool = True,
         pages: dict[str, str] | None = None,
+        noqa: dict[str, str] | None = None,
+        yields: dict[str, str] | None = None,
     ) -> None:
         self.rules = rules if rules is not None else {"MD013": {}, "MD077": {}}
         self.config_runs = config_runs if config_runs is not None else {"MD077"}
@@ -133,6 +135,11 @@ class Tool:
         self.config_preview = config_preview
         # Each rule's own page: ruff's comes in its `rule` JSON, rumdl's from GitHub.
         self.pages = pages or {}
+        # {a file of the tree: the rule its `noqa` is for}. `RUF100` reports one whose
+        # rule is not running, so what it says depends on every other rule.
+        self.noqa = noqa or {}
+        # {a rule: the one it gives way to}, as ruff drops `D203` where `D211` is on.
+        self.yields = yields or {}
 
 
 class Fake:
@@ -287,6 +294,7 @@ class Fake:
             for code in (a.partition("=")[2] or args[i + 1]).split(",")
         ]
         named = {rule for rule in self.tool.rules if rule.startswith(tuple(chosen))}
+        added = {args[i + 1] for i, a in enumerate(args) if a == "--extend-select"}
         preview = "--preview" in args or (not isolated and self.tool.config_preview)
         out_json = "--output-format" in args
         key, file_key = rulecheck.FIELDS[self.name]
@@ -295,13 +303,17 @@ class Fake:
         found: list[dict[str, str]] = []
         if path.is_dir():
             self.tree_saw.append(sorted(p.name for p in path.rglob("rulecheck-control-*")))
-            running = named if chosen else self.tool.config_runs
+            running = (named if chosen else self.tool.config_runs) | added
+            running = {code for code in running if self.tool.yields.get(code) not in running}
             for code in sorted(running):
                 found += [{key: code, file_key: f} for f in self.tool.tree.get(code, [])]
+            if "RUF100" in running:
+                unused = [f for f, code in self.tool.noqa.items() if code not in running]
+                found += [{key: "RUF100", file_key: f} for f in sorted(unused)]
         else:
             text = path.read_text(encoding="utf-8")
             unnamed = self.tool.defaults if isolated else self.tool.config_runs
-            for code in sorted(named if chosen else unnamed):
+            for code in sorted((named if chosen else unnamed) | added):
                 gated = self.tool.rules.get(code, {}).get("preview") and not preview
                 if f"VIOLATES {code}" in text and not gated:
                     found.append({key: code, file_key: str(path)})
@@ -847,6 +859,44 @@ class TestTheTreeIsTheControl(Harness):
         code, out, _ = self.go(fake, {"MD077": None})
         self.assertEqual(code, 1, out)
         self.assertIn("MD077: LIVE HERE -- this config runs MD077: it reports 1 in 1 of", out)
+
+
+class TestRuf100IsForcedOnBesideTheRest(Harness):
+    """`RUF100` reports a `noqa` whose rule did not fire, and `--select RUF100` turns
+    every other rule off. On #206 all 44 of this repository's read as unused, so the
+    script said it does not run a rule it runs (#220)."""
+
+    PAGE = "## Example\n\n```python\nVIOLATES RUF100\n```\n"
+    RULES: ClassVar[dict[str, dict[str, Any]]] = {"RUF100": {}, "S310": {}, "D203": {}, "D211": {}}
+
+    def ruf100(self, runs: set[str], noqa: dict[str, str]) -> tuple[int, str]:
+        tool = Tool(rules=self.RULES, config_runs=runs, noqa=noqa, pages={"RUF100": self.PAGE})
+        code, out, _ = self.go(Fake(name="ruff", tool=tool), {"RUF100": None})
+        return code, out
+
+    def test_a_repo_that_runs_it_over_noqas_it_needs_is_live(self) -> None:
+        code, out = self.ruf100({"RUF100", "S310"}, {"scripts/audit.py": "S310"})
+        self.assertEqual(code, 1, out)
+        self.assertIn("RUF100: LIVE HERE -- this config runs RUF100; the tree carries none", out)
+
+    def test_a_repo_that_does_not_run_it_counts_what_it_would_report(self) -> None:
+        noqa = {"scripts/audit.py": "S310", "scripts/old.py": "E501"}
+        code, out = self.ruf100({"S310"}, noqa)
+        self.assertEqual(code, 0, out)
+        self.assertIn("this config does not run RUF100. Forced on, it reports 1 in 1 of", out)
+
+    def test_every_other_rule_is_still_forced_on_alone(self) -> None:
+        """Beside the rest, ruff drops `D203` where the config runs `D211`: on
+        `fpga-board-sim` that silenced a rule that fires 117 times when named."""
+        tool = Tool(
+            rules=self.RULES,
+            config_runs={"D211"},
+            tree={"D203": ["src/app.py"]},
+            yields={"D203": "D211"},
+        )
+        code, out, _ = self.go(Fake(name="ruff", tool=tool), {"D203": None})
+        self.assertEqual(code, 0, out)
+        self.assertIn("this config does not run D203. Forced on, it reports 1 in 1 of", out)
 
 
 class TestTheToolsOwnPageIsTheInput(Harness):

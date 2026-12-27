@@ -122,6 +122,14 @@ class TestTheRuleCheckLive(unittest.TestCase):
         git(repo, "add", "-A")
         git(repo, "commit", "-q", "-m", "pr with a command")
         git(repo, "branch", "pr-2")
+        # A third whose config runs RUF100 over a `noqa` it needs, and D211, beside
+        # which ruff drops D203.
+        git(repo, "checkout", "-q", "-b", "pr-3", "pr-1")
+        (repo / "pyproject.toml").write_text(
+            '[tool.ruff.lint]\nselect = ["RUF", "S", "D211"]\n', encoding="utf-8"
+        )
+        (repo / "app.py").write_text('class A:\n    """A."""\n\n\nassert A  # noqa: S101\n')
+        git(repo, "commit", "-q", "-am", "pr that runs RUF100")
         (cls.inputs / "md013.md").write_text(f"# Control\n\n{LONG}\n")
         (cls.inputs / "n802.py").write_text("def BadName() -> None:\n    pass\n")
         (cls.inputs / "plw1514.py").write_text('with open("x") as f:\n    pass\n')
@@ -166,6 +174,13 @@ class TestTheRuleCheckLive(unittest.TestCase):
         self.assertIn("N802: INERT HERE -- this config does not run N802", out)
         self.assertIn("PLW1514: LIVE HERE -- this config runs PLW1514", out)
         self.assertIn("UP052: UNDERIVABLE -- ruff 0.16.7, the version this repo runs today", out)
+
+    def test_only_ruf100_is_forced_on_beside_the_rest(self) -> None:
+        """Alone it calls every `noqa` unused, and D203 beside D211 says nothing (#220)."""
+        code, out = self.check("pr-3", "ruff", "RUF100", "D203")
+        self.assertEqual(code, 1, out)
+        self.assertIn("RUF100: LIVE HERE -- this config runs RUF100; the tree carries none", out)
+        self.assertIn("D203: INERT HERE -- this config does not run D203. Forced on", out)
 
     def test_bare_rules_take_their_control_from_the_tree_or_the_tools_page(self) -> None:
         """The first replays declined to write an input per rule. Bare, MD013 and

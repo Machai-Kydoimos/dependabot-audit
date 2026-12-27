@@ -11,6 +11,18 @@ patch.
 
 ## [Unreleased]
 
+## [0.65.0] — 2026-12-27
+
+### `RUF100` is checked beside the rules it reads (#220)
+
+`rulecheck.py` forces a rule on by running it alone, and `RUF100` reports a `noqa` whose
+rule did not fire. Alone it reports every one, so in this repository, which runs it and
+needs all 44 of its `noqa`s, the script said *this config does not run RUF100*. It is
+forced on beside the config's own rules now, and no other rule is. Every rule ruff has
+was run both ways over this repository and `fpga-board-sim`, 958 and 962 of them:
+`RUF100` is the only one that needs it, and `D203` and `D213` would go silent beside the
+`D211` and `D212` that `fpga-board-sim` runs.
+
 ## [0.64.0] — 2026-12-27
 
 A `pre-commit` bump now gets the same scripted answers as a `uv.lock` one. The command
@@ -8239,7 +8251,8 @@ gives the read-only subset a name.
 - Repo specifics are derived every run and never cached; only non-derivable
   landmines are persisted, via the Phase 8 learning loop.
 
-[Unreleased]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.64.0...HEAD
+[Unreleased]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.65.0...HEAD
+[0.65.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.64.0...v0.65.0
 [0.64.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.63.0...v0.64.0
 [0.63.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.62.0...v0.63.0
 [0.62.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.61.0...v0.62.0
