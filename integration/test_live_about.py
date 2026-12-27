@@ -22,10 +22,10 @@ disagreeing is two different answers to "what does this plugin do".
 
 **Anchored to the classifier, not to the prose.** The obvious version of this
 check compares one description against another, which only proves two sentences
-were written by the same person. Instead the ecosystem list is read from
-`discover.py`'s `_ecosystem()` — the function that actually decides which Phase 1
-method a PR gets. A fourth ecosystem cannot be added without `ALIASES` below
-going incomplete, which fails loudly rather than passing in silence.
+were written by the same person. Instead the ecosystem list is `discover.py`'s
+`COVERED` — the ones its scope gate has a rule for, and `tests/test_discover.py`
+holds that the gate names no others. A fourth ecosystem cannot be added without
+`ALIASES` below going incomplete, which fails loudly rather than passing in silence.
 
     RUN_NETWORK_TESTS=1 python3 -m unittest discover -s integration -v
 
@@ -36,12 +36,18 @@ hermetic half needs no network and runs whenever this directory does.
 
 from __future__ import annotations
 
-import ast
 import json
 import os
 import pathlib
 import subprocess
+import sys
 import unittest
+
+sys.path.insert(
+    0, str(pathlib.Path(__file__).resolve().parent.parent / "skills/dependabot-audit/scripts")
+)
+
+from discover import COVERED
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN = ROOT / "skills/dependabot-audit"
@@ -50,11 +56,6 @@ live = unittest.skipUnless(
     os.environ.get("RUN_NETWORK_TESTS"),
     "set RUN_NETWORK_TESTS=1; this queries api.github.com",
 )
-
-# What `_ecosystem()` returns when it has *not* identified a supported ecosystem.
-# Named rather than inferred: if a refactor stops returning these, the set below
-# would silently gain two members that are not ecosystems at all.
-SENTINELS = frozenset({"unsupported", "unknown"})
 
 # identifier -> the spellings that count as naming it in prose. The identifiers
 # are what `discover.py` returns; the spellings are what a human writes, and the
@@ -65,27 +66,6 @@ ALIASES = {
     "github-actions": ("github actions",),
     "pre-commit": ("pre-commit",),
 }
-
-
-def classified_ecosystems() -> frozenset[str]:
-    """Every ecosystem `discover.py` can classify, read from the function itself.
-
-    Parsed rather than imported: this needs the literals the classifier can
-    return, not its behaviour on some fixture, and a fixture-driven version would
-    only find the ecosystems whose probes someone remembered to write — which is
-    the failure this whole file exists to catch, one level along.
-    """
-    tree = ast.parse((PLUGIN / "scripts/discover.py").read_text(encoding="utf-8"))
-    fn = next(
-        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_ecosystem"
-    )
-    found = set()
-    for node in ast.walk(fn):
-        if isinstance(node, ast.Return) and isinstance(node.value, ast.Tuple):
-            first = node.value.elts[0]
-            if isinstance(first, ast.Constant) and isinstance(first.value, str):
-                found.add(first.value)
-    return frozenset(found)
 
 
 def unnamed(description: str) -> set[str]:
@@ -123,23 +103,12 @@ class TestTheEcosystemListIsReadFromTheClassifier(unittest.TestCase):
     """`ALIASES` is hand-written, so something has to keep it honest."""
 
     def test_every_classified_ecosystem_has_a_prose_spelling(self):
-        supported = classified_ecosystems() - SENTINELS
         self.assertEqual(
-            supported,
+            set(COVERED),
             set(ALIASES),
             "`discover.py` classifies an ecosystem this file cannot check for. Add "
             "its prose spelling to ALIASES — and then say it in all four scope "
             "statements, the About included",
-        )
-
-    def test_the_sentinels_are_still_what_the_classifier_returns(self):
-        """Without this, a rename turns 'unsupported' into a fourth ecosystem."""
-        self.assertLessEqual(
-            SENTINELS,
-            classified_ecosystems(),
-            "`_ecosystem()` no longer returns the not-identified sentinels this "
-            "file subtracts, so the supported set above is wrong in a direction "
-            "that reads as coverage",
         )
 
 

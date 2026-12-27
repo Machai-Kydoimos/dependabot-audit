@@ -184,16 +184,18 @@ REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner); SCRATCH="${SCRATC
 . "$SCRATCH/phase0.env" || { echo "no handoff in $SCRATCH — re-run Phase 0" >&2; exit 2; }
 
 # One call per range, read whole: a `| tail` cuts the scan and the prose.
+# A name with a slash is a hook repository, which PyPI does not know.
 for r in <currency.py's changelog.py ranges, adopted and gap>; do set -- $r
+  case $1 in */*) from=--repo-slug ;; *) from=--package ;; esac
   python3 "${SCRIPTS:?not in the handoff — re-run Phase 0}/changelog.py" \
-    --scratch "$SCRATCH" --package "$1" --from "$2" --to "$3" ${4:+"$4"}
+    --scratch "$SCRATCH" $from "$1" --from "$2" --to "$3" ${4:+"$4"}
   echo "changelog exit: $?"
 done
 ```
 
 Add `--write-mode` when this repo runs the tool with `--fix`, `--write` or `-i`.
-It changes nothing about what is looked for: it lists the prose's fix-mode lines
-by line, which it otherwise only counts, and reports a destructive fix as data loss.
+The range is fetched either way; the flag lists the prose's fix-mode lines, `ruff`'s
+by its maintainers' labels, and reports a destructive fix as data loss.
 
 **Read the exit code; do not chain on it.** `0` the prose names every fix and
 bump, `1` it does not and the unreconciled commits are listed, `2` could not

@@ -11,11 +11,8 @@ files of the type the finding happens to be about asserts a measurement nobody
 made. Either derive the split — one check-only invocation over that file list —
 or quote the number the tool printed, unsplit. Measured on a `ruff-pre-commit`
 v0.16.5 bump: the report called those 23 "markdown files", while the tree held 14
-`.py` and 15 `.md`, so the unchanged 23 were 14 Python and 9 Markdown. The
-conclusion it supported — that the repo's own documentation was newly in scope
-and passing — was correct, and the evidence offered for it was 2.5x larger than
-anything that had been measured. The rule is narrow on purpose: rows that quote a
-tool verbatim are the ones worth keeping.
+`.py` and 15 `.md`, so the unchanged 23 were 14 Python and 9 Markdown. The rule is
+narrow on purpose: rows that quote a tool verbatim are the ones worth keeping.
 
 ---
 
@@ -47,6 +44,10 @@ unfalsifiable, which is the thing this whole report shape exists against.
 | **Behavior change** | Added rules / changed defaults, whether config is opt-in or opt-out, and what running the tool actually showed. | this run *or* reused — head `<sha>` unchanged |
 | **Local reproduction** | Frozen install *in the form that ran*, the interpreter it ran under, which forks were only verified or not checked, each repo gate with its exit code, test count. | this run *or* reused — head `<sha>` unchanged, worktree verified |
 | **CI** | Run ID and conclusion against the full head SHA; required contexts; job count. Every red check labelled **attributable**, **pre-existing**, or **underivable** against the base. | this run |
+
+**Where the PR moves several ecosystems, Provenance, Vulnerabilities, Behavior change
+and Local reproduction have a row for each**, because each has its own method, and the
+CI row says it ran them together.
 
 An unmarked table asserts that everything in it was observed this run. If that is
 not true, the table is lying — see the reuse rules in Phase 7.

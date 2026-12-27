@@ -1091,6 +1091,26 @@ class TestItSaysWhatToReadNext(Harness):
             out,
         )
 
+    def test_a_tool_the_lockfile_and_a_hook_both_move_is_read_once(self):
+        """A multi-ecosystem group bumps ruff in `uv.lock` and in its hook together, and
+        the loop fetches a changelog for every range printed."""
+        world = self.pr_206()
+        world.files[("base", "uv.lock")] = uv_lock(ruff="0.16.9")
+        world.files[("pr-206", "uv.lock")] = uv_lock(ruff="0.17.6")
+        world.pypi["ruff"] = {
+            "0.16.9": one_file("2026-09-24T20:37:49Z"),
+            "0.17.6": one_file("2026-11-19T15:56:27Z"),
+            "0.17.8": one_file("2026-12-17T17:07:24Z"),
+        }
+        code, out = self.run_main(world, 206)
+        self.assertIn(
+            "changelog.py ranges, adopted and gap: "
+            '"ruff 0.16.9 0.17.6" "ruff 0.17.6 0.17.8 --gap"\n',
+            out,
+        )
+        self.assertIn("RESULT: GAP -- 2 of 2 moved dependencies trail the latest", out)
+        self.assertEqual(code, 1)
+
     def test_the_row_is_conditional_on_what_outranks_it(self):
         """The #438 replay under 0.59.0's first cut quoted `gap inside the cooldown
         window` for rumdl and dropped it from the follow-up, over 37 fix-mode lines."""

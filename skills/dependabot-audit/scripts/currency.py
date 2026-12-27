@@ -701,7 +701,9 @@ def main() -> int:
                 print(f"  {args.default} pins {', '.join(there) or 'nothing of it'} now")
 
     hooks, behind, found = report_hooks(args, opened, author)
-    moved, trailing, ranges = moved + hooks, trailing + behind, ranges + found
+    moved, trailing = moved + hooks, trailing + behind
+    # A tool that `uv.lock` and a hook both move is one changelog, not two.
+    ranges = list(dict.fromkeys(ranges + found))
 
     if ranges:
         # A gap range carries `--gap`, which the loop passes on: changelog.py then names

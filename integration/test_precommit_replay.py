@@ -159,8 +159,12 @@ class TestTheDocumentedCommandsActuallyRun(unittest.TestCase):
 
     def test_the_changelog_loop_reads_both_kinds_of_range(self) -> None:
         """Phase 2's, over a tool on PyPI and a hook repository that is its own tool,
-        as `currency.py` prints each."""
-        blocks = re.findall(r"```bash\n(.*?)```", self.REF.read_text(encoding="utf-8"), re.S)
+        as `currency.py` prints each. One reference holds it, for every ecosystem."""
+        blocks = [
+            block
+            for path in sorted(self.REF.parent.glob("*.md"))
+            for block in re.findall(r"```bash\n(.*?)```", path.read_text(encoding="utf-8"), re.S)
+        ]
         (loop,) = [block for block in blocks if "/changelog.py" in block]
         placeholder = "<currency.py's changelog.py ranges, adopted and gap>"
         self.assertIn(placeholder, loop)

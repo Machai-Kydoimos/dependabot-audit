@@ -334,7 +334,10 @@ class TestTheCorpusIsFrozen(unittest.TestCase):
     # paid for by the comment above it. § Phase 2's two hand steps moved into
     # `currency.py` (#195), and 143 of the bytes they left name `rulecheck.py` there
     # (#213). Both numbers are the 0.64.0 corpus.
-    BUDGET: ClassVar[dict[str, int]] = {"SKILL.md": 117_649, "references": 123_358}
+    # v0.65.0, 2026-12-27 — a PR that moves several ecosystems (#192), paid for by the two
+    # paragraphs in Phase 1 on `pre-commit` having been uncovered, and by the second copy
+    # of the changelog loop. Both numbers are the 0.65.0 corpus.
+    BUDGET: ClassVar[dict[str, int]] = {"SKILL.md": 117_639, "references": 122_831}
 
     def test_the_skill_does_not_grow(self) -> None:
         size = (SKILLS / "SKILL.md").stat().st_size

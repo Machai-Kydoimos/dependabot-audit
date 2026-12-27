@@ -156,6 +156,7 @@ defines:
 #   MAY_EXECUTE=<yes|no>   whether Phases 4 and 5 are authorised
 #   HUMAN_COMMITS=<shas>   non-bot commits on the branch — a finding, not a gate
 #   ECOSYSTEM=<uv.lock|github-actions|pre-commit|unsupported|unknown|underivable>
+#                          several, space-separated, where one PR moves several
 #   SCOPE_GATE=<clean|beyond|underivable>   Phase 1's gate, already decided
 ```
 
@@ -272,7 +273,7 @@ rather than any one of the five:
 
 | Condition | Already on disk as | Why neither phase runs |
 |---|---|---|
-| an actions bump | `$ECOSYSTEM=github-actions` | `references/actions.md` reads the diff with `git show "pr-<N>:…"` throughout, Phase 4 reads release notes, and Phase 5's substitute is `gh run list` |
+| an actions bump alone | `$ECOSYSTEM=github-actions` | `references/actions.md` reads the diff with `git show "pr-<N>:…"` throughout, Phase 4 reads release notes, and Phase 5's substitute is `gh run list` |
 | an ecosystem this plugin does not cover | `$ECOSYSTEM`, `$SCOPE_GATE=beyond` or `underivable` | Phase 1's boundary stops the audit before either |
 | a `pull` tier, a non-bot author, or a cross-repository head | `$MAY_EXECUTE=no` | both phases open by testing it for `yes` |
 | `--no-execute` | **not** `$MAY_EXECUTE` — the flag is yours, and `discover.py` never sees it | the arguments section defines the run as Phases 0–3 and 6–7 |
@@ -436,7 +437,7 @@ discarded unread rather than saved.
 | `$CREATED_AT` | when the PR was opened, ISO-8601. **Phase 2's `currency.py` labels every gap release against it** — the cooldown asks whether a release was three days old *then*, not now |
 | `$BRANCH_POINT` | `ok`, `rewritten`, `suspect` or `underivable` — **the tip-worktree block below gates on it**, and the table there says what each one means |
 | `$MAY_EXECUTE` | `yes` or `no` — **Phases 4 and 5 gate on it**, and the gate tests for `yes` so an unset value refuses. The classification below is what sets it |
-| `$ECOSYSTEM` | `uv.lock`, `github-actions`, `pre-commit`, `unsupported`, `unknown` or `underivable` — **which Phase 1, 3, 4 and 5 method applies**, derived from the files the bump changed rather than inferred from the PR |
+| `$ECOSYSTEM` | `uv.lock`, `github-actions`, `pre-commit`, `unsupported`, `unknown` or `underivable` — **which Phase 1, 3, 4 and 5 method applies**, derived from the files the bump changed rather than inferred from the PR. **Several, space-separated, where one PR moves several** |
 | `$SCOPE_GATE` | `clean`, `beyond` or `underivable` — **Phase 1's gate, already decided** from the bot's own commits. That is the invariant the gate is about, and it is why `$BOT_COMMITS` does not cross: the loop that consumed it is now the script's |
 | `$HUMAN_COMMITS` | every non-bot commit on the branch, merges included. Its files are a **finding to report**, never a Hold |
 
@@ -710,7 +711,7 @@ into source. It answers in Phase 0's three states:
 
 | `$SCOPE_GATE` | What it established | What this phase does |
 |---|---|---|
-| `clean` | every changed file is the manifest and the lockfile, or every changed **line** is a `uses:` pin | continue |
+| `clean` | each changed file passes its own ecosystem's rule: it is the manifest or the lockfile, or every changed **line** in it is a `uses:` or `rev:` pin or a comment | continue |
 | `beyond` | the diff reaches past the pin — the report output names the files or the lines | a finding. Report it and **stop before Phase 4** |
 | `underivable` | the gate could not be evaluated: a patch the API withheld, a file list at its cap, a lockfile from an ecosystem this plugin does not cover, or a rewritten base with no authorship split to fall back from | **not a clean scope.** Report what could not be established, and stop |
 
@@ -753,8 +754,10 @@ can refuse to hand it a shell; continuing anyway spends the ordering for nothing
 Stopping here is not a failed audit but a complete one that reached a verdict
 early — write the report with the phases that ran, and say which did not.
 
-**The method is per-ecosystem; the gate above is not.** Each reference is
-sectioned by phase, so read the section for this one:
+**The gate gives one answer; the method is per-ecosystem.** Each reference is
+sectioned by phase, so read the section for each one `$ECOSYSTEM` names.
+Dependabot's `multi-ecosystem-groups` puts several in one PR, and then every row
+that matches is owed, here and in Phases 3, 4 and 5:
 
 | Ecosystem | Method |
 |---|---|
@@ -793,21 +796,9 @@ the boundary withholds. The Cargo failure above was an improvised **verifier**
 reporting green about artifact integrity — not a currency read, which is why the
 warning does not reach these two.
 
-Left unsaid, this cost a run a deviation row: on a `pre-commit` bump the
-enumeration above named only Phases 0 and 6, so running Phase 2 and Phase 3 had
-to be defended as improvisation. Both were load-bearing — the proposed version
-was the true latest of both the mirror and the tool it pins, and the advisory
-databases were empty at every version, which is most of what a reader weighing a
-boundary Hold has to go on.
-
-**That particular bump is no longer on this path**: `pre-commit` became a covered
-ecosystem in 0.38.0, which is what the run was arguing for (#109). The rule
-survives its own example, because the next uncovered ecosystem arrives the same
-way — and the reason it was worth covering rather than leaving here is exactly
-the enumeration above. Phases 2 and 3 were reaching a real answer by hand every
-month, on the half of this repository's own bump traffic that landed on the
-boundary, and a monthly Hold nobody can act on trains the reader to discount the
-gate.
+Left unsaid, this cost a run a deviation row, on a `pre-commit` bump before that
+became a covered ecosystem (#109): it had to defend both answers as improvisation,
+and they are most of what a reader weighing a boundary Hold has to go on.
 
 ## Phase 2 — Currency
 
@@ -833,7 +824,8 @@ python3 "${SCRIPTS:?not in the handoff — re-run Phase 0}/currency.py" --owner 
 
 Quote each row it names. `0` everything moved is the latest; `1` a gap, or a
 release it could not place, and why; `2` it could not run. It also prints what the
-default branch pins now, and the `changelog.py` ranges below.
+default branch pins now, and the `changelog.py` ranges of everything that moved:
+`references/uv-lock.md` § Phase 2 has the changelog loop, one for all of them.
 
 **For GitHub Actions "current" is a question about the tag line, not the pin** —
 a moving major tag picks up new releases on its own, so a newer patch is not a
@@ -850,8 +842,7 @@ propose a downgrade.
 inside it. The script dates the first and sets the second against PyPI's newest.
 Never ask a registry about the `rev:` yourself — `v0.16.5` is not a PyPI version of
 anything, so the answer is empty and reads exactly like *current and clean*.
-`references/pre-commit.md` § Phase 2 has the changelog loop, and what a tool that
-is not on PyPI leaves uncovered.
+`references/pre-commit.md` § Phase 2 says what a tool not on PyPI leaves uncovered.
 
 The script drops a yanked release and reads `cooldown:`. An `ignore` rule is
 yours to rule out: it can name `"*"` and be scoped by `update-types`, so "no rule
@@ -1547,6 +1538,10 @@ Verdicts are one of:
   on a **separate branch**. Never push onto the bot's branch; that stops it
   managing the PR.
 - **Hold** — a discrepancy, a regression, or a behavior change that breaks a gate.
+  Where the PR moves several ecosystems, say which one is why. The others wait with
+  it, or land from a separate branch:
+  `git diff "$BASE_SHA" "pr-<N>" -- <their files> | git apply -3`.
+  Left open, the PR can hold up later updates to its group, so say to close it.
 - **Hold, pending a re-run** — the PR cannot merge and nothing about the bump is
   why: a result that describes a state which no longer exists. It is a *wait*,
   not a finding, and the two are not interchangeable — this verdict owes the
@@ -1558,7 +1553,8 @@ Verdicts are one of:
 
 Every row above is a finding; the verdict is a function of them, and leaving that
 function implicit is how two audits with the same evidence reach different
-recommendations. Read the table top-down and take the **first** row that matches.
+recommendations. Read the table top-down and take the **first** row that matches,
+over every ecosystem the PR moves.
 
 Some rows say **not a Hold on this bump** rather than naming a verdict. Those are
 *reporting* rows: they settle that a real finding does not carry the verdict, and

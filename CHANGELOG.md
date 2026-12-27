@@ -13,6 +13,51 @@ patch.
 
 ## [0.65.0] — 2026-12-27
 
+A Dependabot PR that moves several ecosystems at once can be audited (#192). Until now it
+was held at Phase 1 however clean each part was, and `fpga-board-sim`'s configuration
+keeps its uv and Actions updates in separate PRs for that reason. Two scripts also stop
+misreporting ruff's rules: `rulecheck.py` said a repository that runs `RUF100` does not
+(#220), and `changelog.py` left out entries about bugs in what a fix writes (#221).
+
+### One PR can move several ecosystems (#192)
+
+Dependabot's `multi-ecosystem-groups` puts a repository's uv, Actions and hook updates in
+one PR and one commit. `discover.py` judged all of it by one ecosystem's rule, so beside a
+`uv.lock` a workflow whose only change was its `uses:` pins was *beyond the pin*, and
+Phase 7 makes that a **Hold**.
+
+The files are divided now. Each is judged by its own ecosystem's rule, as in a PR of its
+own, and the PR takes the most severe answer. `$ECOSYSTEM` names them all (`uv.lock
+github-actions`), Phases 1 to 5 run each one's method, and the report has one verdict,
+since there is one commit to merge. A **Hold** says which ecosystem is why, gives the
+command that lands the others from a separate branch, and says to close the PR.
+
+Closing it matters because Dependabot files a group's PR under one of its ecosystems. In
+the throwaway repository set up for this, every job for that one put its update off while
+the PR was open. What the others proposed came once, 24 minutes after the run, in a second
+PR. With the first one closed, the next run proposed everything.
+
+Running the procedure on that repository's three-ecosystem PR turned up two faults that
+only such a PR shows. The changelog loop in `uv-lock.md` asked PyPI for the hook
+repository `pre-commit/pre-commit-hooks` and exited 2, where the copy in `pre-commit.md`
+did not. And `currency.py` printed ruff's range twice, once for `uv.lock` and once for
+the hook. There is one loop now, which takes both kinds, and each range is printed once.
+
+**Widening this gate must not weaken it**: it decides whether the PR's code gets a shell.
+A test judges all 1,023 combinations of ten kinds of file against what each is judged on
+its own, and a second one checks that every part's answer is the one it gets alone. A
+workflow line that is not a pin, a file no ecosystem claims and another ecosystem's
+lockfile stop the audit in any company.
+
+For a PR of one ecosystem, four answers change:
+
+- A source file beside a hook config is `beyond` by its name, as it always was beside
+  `uv.lock`. It was `underivable` where the API had withheld its patch.
+- A line beyond the pin is named even where another file's patch was withheld.
+- A stray file beside a workflow leaves `$ECOSYSTEM` at `github-actions`, not `unknown`.
+- A `pyproject.toml` that moved without a lockfile, beside a workflow or a hook config, is
+  `underivable`, as it is alone. It was `beyond`.
+
 ### `RUF100` is checked beside the rules it reads (#220)
 
 `rulecheck.py` forces a rule on by running it alone, and `RUF100` reports a `noqa` whose
