@@ -29,6 +29,9 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "skills/dependabot-audit/scripts"))
+from changelog import pull_labels
+
 live = unittest.skipUnless(
     os.environ.get("RUN_NETWORK_TESTS"),
     "set RUN_NETWORK_TESTS=1; this queries api.github.com",
@@ -309,6 +312,40 @@ class TestAGapHoldsEveryVersionTagged(unittest.TestCase):
             self.assertIn("Native Parser Enabled by Default", evidence.read_text())
         self.assertEqual(read, ["v2.4.1", "v2.4.0"])
         self.assertIn("2 section(s) for the 2 version(s) in the gap", run.stdout)
+
+
+@live
+class TestRuffStillLabelsWhatItsFixesWrite(unittest.TestCase):
+    """#221. For ruff, `changelog.py` lists the entries its maintainers label `fixes` or
+    `formatter`. A renamed label would empty that list without an error, so the names are
+    checked here, on the two pull requests whose entries no wording had listed."""
+
+    SCRIPT = Path(__file__).resolve().parent.parent / "skills/dependabot-audit/scripts/changelog.py"
+
+    def test_the_labels_it_reads_still_exist(self) -> None:
+        names = gh_json("repos/astral-sh/ruff/labels?per_page=100", "[.[].name]")
+        for label in ("fixes", "formatter", "documentation", "performance"):
+            self.assertIn(label, names)
+
+    def test_the_rule_0_17_8s_entry_fixes_is_named(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            run = subprocess.run(
+                [sys.executable, str(self.SCRIPT), "--scratch", scratch, "--write-mode",
+                 "--package", "ruff", "--from", "0.17.7", "--to", "0.17.8"],
+                capture_output=True, text=True, timeout=300, check=False,
+            )  # fmt: skip
+        self.assertNotEqual(run.returncode, 2, run.stderr)
+        self.assertIn("chosen by the labels astral-sh/ruff gives", run.stdout)
+        self.assertRegex(run.stdout, r"rules they name: [^\n]*RUF068")
+
+    def test_one_that_is_gone_does_not_cost_the_others_their_labels(self) -> None:
+        """ruff 0.17.0's notes link #28405, which GitHub answers 404 for. Asked for by
+        number, it fails the whole query."""
+        labels = pull_labels("astral-sh/ruff", [28405, 30274, 30493])
+        assert labels is not None, "the call failed"
+        self.assertEqual(sorted(labels), [30274, 30493])
+        for number, given in labels.items():
+            self.assertIn("fixes", given, number)
 
 
 @live

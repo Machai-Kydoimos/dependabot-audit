@@ -23,6 +23,28 @@ was run both ways over this repository and `fpga-board-sim`, 958 and 962 of them
 `RUF100` is the only one that needs it, and `D203` and `D213` would go silent beside the
 `D211` and `D212` that `fpga-board-sim` runs.
 
+### ruff's own labels say which entries change what it writes (#221)
+
+ruff 0.17.8 fixed a `RUF068` fix that turned a tuple into a string, and
+`changelog.py --write-mode`, which lists the entries about what a fix writes, left it
+out: *Avoid turning a `__all__` tuple into a parenthesized expression* has none of the
+words it read. *Fix handling of parenthesized duplicate items*, two releases earlier, has
+no word any pattern could read.
+
+ruff's maintainers label their pull requests, `fixes` for a rule's fix and `formatter`
+for `ruff format`, so for ruff the labels choose, less the ones also labelled
+`documentation` or `performance`. Of 897 entries in 0.14.0 to 0.17.8, 149 are labelled
+so and the wording listed 37. Over 28 ruff bumps of two repositories, the labels name all
+64 rules whose fix was a bug, and the wording named 22. On 0.17.3 → 0.17.7 nine entries
+join the list and eight leave it, five of them documentation. Where the labels do not come
+back, the list is by wording and says so.
+
+Elsewhere there is only the wording, and it reads two shapes more: a negation and then a
+word for writing (*do not rewrite a thematic break into a setext underline*), and a rule's
+own fix (*MD007 fix*). They add 11 of rumdl's 4,043 entries, 9 of them right, and 20 of
+black's 1,040, all right. An entry whose own scope is `ci`, `docs`, `playground`,
+`release`, `schema` or `wasm` is no longer listed.
+
 ## [0.64.0] — 2026-12-27
 
 A `pre-commit` bump now gets the same scripted answers as a `uv.lock` one. The command
