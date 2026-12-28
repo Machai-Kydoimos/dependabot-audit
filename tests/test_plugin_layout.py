@@ -337,7 +337,10 @@ class TestTheCorpusIsFrozen(unittest.TestCase):
     # v0.65.0, 2026-12-27 — a PR that moves several ecosystems (#192), paid for by the two
     # paragraphs in Phase 1 on `pre-commit` having been uncovered, and by the second copy
     # of the changelog loop. Both numbers are the 0.65.0 corpus.
-    BUDGET: ClassVar[dict[str, int]] = {"SKILL.md": 117_639, "references": 122_831}
+    # v0.66.0, 2026-12-28 — `actions.py` (#218): the hand-run `action.yml` download and the
+    # account of how it could fail came out, and paid for the call that names the tool
+    # each pin installs. Both numbers are the 0.66.0 corpus.
+    BUDGET: ClassVar[dict[str, int]] = {"SKILL.md": 117_630, "references": 121_549}
 
     def test_the_skill_does_not_grow(self) -> None:
         size = (SKILLS / "SKILL.md").stat().st_size

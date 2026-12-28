@@ -2713,13 +2713,23 @@ class TestPhase4ReadsTheActionsInterfaceNotOnlyItsNotes(SkillHarness):
         )
 
     def test_it_is_a_command_rather_than_an_instruction_to_look(self):
-        """A phase that says 'check the interface' and hands over no query is a wish."""
-        blocks = "\n".join(bash_blocks(self._phase4()))
-        self.assertRegex(
-            blocks,
-            re.compile(r"action\.yml"),
-            "Phase 4 for actions must carry the query that fetches the interface at "
-            "both pins, not only the advice to compare them",
+        """A phase that says 'check the interface' and hands over no query is a wish.
+        The query is `actions.py`'s since 0.66.0, and it needs both ends of the bump."""
+        block = next((b for b in bash_blocks(self._phase4()) if "actions.py" in b), "")
+        self.assertIn('--ref "pr-<N>"', block, "Phase 4 for actions does not read the interface")
+        self.assertIn('--base "$BASE_SHA"', block, "one pin alone shows no change")
+
+    def test_the_lines_it_sends_the_reader_to_are_the_ones_the_script_prints(self):
+        """#218. A tool that moved is judged by these, and by the loop its range goes to."""
+        source = _code_only((PLUGIN / "scripts/actions.py").read_text(encoding="utf-8"))
+        for quoted in ("row:", "changelog.py range:", "NOT OBSERVED"):
+            with self.subTest(quoted=quoted):
+                self.assertIn(f"`{quoted}`", self._phase4())
+                self.assertIn(quoted, source)
+        loop = dict(phases((PLUGIN / "references/uv-lock.md").read_text(encoding="utf-8")))[2]
+        self.assertEqual(
+            _run_changelog_loop(loop, '"astral-sh/uv 0.13.9 0.13.12"'),
+            ["--repo-slug astral-sh/uv --from 0.13.9 --to 0.13.12"],
         )
 
     def test_a_description_only_diff_is_not_a_clean_bill(self):

@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # `test_actions_live` reads the log of this repository's own latest CI run
 
 jobs:
   live:
@@ -37,6 +38,6 @@ jobs:
           # to run unauthenticated. Without a token its helper raises SkipTest, so
           # the whole file would skip in silence — a guard that never fires while
           # looking like coverage, which is worse than not having it. Read-only:
-          # the job's `permissions:` is `contents: read`, and every repository it
-          # queries is public.
+          # both of the job's `permissions:` are, and every repository it queries is
+          # public.
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

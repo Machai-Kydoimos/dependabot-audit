@@ -272,6 +272,9 @@ gh api "/advisories?ecosystem=actions&affects=<owner>/<name>" \
   --jq '.[] | "\(.ghsa_id)\t\(.severity)\t\(.summary)"'
 ```
 
+That asks about the action. The tool it installs has a list of its own, which
+Phase 4's `actions.py` reads.
+
 **Also read the action repository's own status** — `archived`, `disabled`, a
 fork, or a transfer to a new owner are all supply-chain facts that no advisory
 records, and one call carries every one of them:
@@ -315,10 +318,36 @@ reports **clean on a known-compromised action**. Query by name, or use GHSA.
 
 ## Phase 4 — Behavior change
 
-You cannot run an action locally at two versions, so measurement is unavailable
-and reading the release notes is the method rather than the shortcut. That makes
-the second step load-bearing: **a change is only a finding here if this repo's
-workflows are in its scope.**
+You cannot run an action locally at two versions, but CI has run both, and its
+logs say what neither the release notes nor `action.yml` does: **which tool each pin
+installs.** `fpga-board-sim` #494's notes speak of checksums and a mirror, and it
+moved that repo's uv from 0.13.9 to 0.13.12.
+
+```bash
+# Fresh call: nothing survives one, so re-derive $SCRATCH and re-source Phase 0.
+REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner); SCRATCH="${SCRATCH:-${TMPDIR:-/tmp}/dbaudit-${REPO/\//-}-<N>}"
+. "$SCRATCH/phase0.env" || { echo "no handoff in $SCRATCH — re-run Phase 0" >&2; exit 2; }
+
+# `action.yml` at both pins, each changed input against what this repo sets, and
+# the versions the action's steps printed on each pin.
+python3 "${SCRIPTS:?not in the handoff — re-run Phase 0}/actions.py" \
+  --owner "$OWNER" --name "$NAME" --ref "pr-<N>" --base "$BASE_SHA"
+echo "actions exit: $?"
+```
+
+`0`: the manifests are identical, and so are the versions printed. `1`: each change
+is named. `2`: it could not run.
+
+- **A tool the pin moved is this PR's change**, and the report names it. Each `row:`
+  is one of Phase 7's, and the `changelog.py range:` goes through the loop in
+  `references/uv-lock.md` § Phase 2.
+- **Where no download names the tool's repository**, the script prints the call
+  that reads its advisories. Fill in `<owner>/<repo>` and run it.
+- **`NOT OBSERVED` is not *nothing moved*:** what that pin installs is unknown, and
+  the report says so.
+
+The release notes are the method for the rest, and **a change is only a finding
+here if this repo's workflows are in its scope.**
 
 **Read the notes for every version in the gap** — which means fetching them, and
 the call that does it carries one field beyond the body:
@@ -422,31 +451,6 @@ this phase working; reaching it by not looking is the failure. Observed:
 no ⚠️ — and it was genuinely inert on a repo that uses neither trigger. The report
 should say so and name the reads that settled it.
 
-**Read the interface, not only the notes.** The notes are prose written by the
-releaser; `action.yml` is what the runner loads, it ships in the action's own
-repo, and it is therefore readable at both pins:
-
-```bash
-# Fresh call: nothing survives one, so re-derive $SCRATCH and re-source Phase 0.
-REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner); SCRATCH="${SCRATCH:-${TMPDIR:-/tmp}/dbaudit-${REPO/\//-}-<N>}"
-. "$SCRATCH/phase0.env" || { echo "no handoff in $SCRATCH — re-run Phase 0" >&2; exit 2; }
-
-for R in <old-sha> <new-sha>; do
-  # Two statements, each checked. Piped into `base64` and left unchecked, a
-  # failed fetch writes an empty file — and `diff` on two empty files exits 0,
-  # reporting "no interface change", which is this method's *finding*.
-  gh api "repos/<owner>/<action>/contents/action.yml?ref=$R" --jq .content \
-    > "$SCRATCH/action-$R.b64" || { echo "cannot read action.yml at $R" >&2; exit 2; }
-  base64 -d < "$SCRATCH/action-$R.b64" > "$SCRATCH/action-$R.yml" \
-    || { echo "action.yml at $R is not valid base64" >&2; exit 2; }
-done
-diff -u "$SCRATCH/action-<old-sha>.yml" "$SCRATCH/action-<new-sha>.yml"
-```
-
-An input added, removed, renamed, or with its `default:` changed shows up here or
-does not, which is a falsifiable answer to the *default input flips* row above
-rather than an inference from someone's summary.
-
 **A description-only diff is a finding, not a clean bill.** Measured on
 `astral-sh/setup-uv` 9.0.0 → 10.0.1, whose v10.0.0 disables the cache under
 `enable-cache: auto`:
@@ -474,8 +478,8 @@ one grep, because `action.yml` has already named the file that runs:
 REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner); SCRATCH="${SCRATCH:-${TMPDIR:-/tmp}/dbaudit-${REPO/\//-}-<N>}"
 . "$SCRATCH/phase0.env" || { echo "no handoff in $SCRATCH — re-run Phase 0" >&2; exit 2; }
 
-# `runs.main` from the diff above — the bundled entry point, which is what the
-# runner loads. Raw, NOT `--jq .content`: see below.
+# The file `actions.py` says the action runs, at each pin: the bundle the runner
+# loads. Raw, NOT `--jq .content`: see below.
 for R in <old-ref> <new-ref>; do
   gh api -H "Accept: application/vnd.github.raw" \
     "repos/<owner>/<action>/contents/<runs.main>?ref=$R" > "$SCRATCH/bundle-$R.js" \
@@ -484,32 +488,13 @@ for R in <old-ref> <new-ref>; do
 done
 ```
 
-**The `--jq .content` idiom three blocks up silently returns nothing here**, and
-that is worth more than a footnote because it is the same failure that block's own
-comment warns about, one file along. Above **1 MiB** the contents API describes
-the file and declines to carry it: `200`, a real `size`, a real `sha`, a working
-`download_url`, `content` an **empty string**, and the only notice is `encoding`
-flipping from `base64` to `none` — the one field this idiom never reads. GitHub
-documents it as working *"as normal"*, so it is a success path and not an error.
+**Raw, because `--jq .content` silently returns nothing here.** Above **1 MiB** the
+contents API answers `200` with `content` an **empty string**, and the only notice is
+`encoding` reading `none`. Two such reads decode to two empty files, which `diff`
+calls identical. `dist/setup/index.cjs` is 3,966,481 bytes at v9.0.0.
 
-Every link then behaves correctly and the result is a clean bill: `gh` exits 0 on
-the 200, `--jq .content` prints a bare newline, `base64 -d` accepts a lone newline
-as valid base64 for zero bytes and exits 0, and `diff` on two empty files exits 0
-saying nothing. Measured on `astral-sh/setup-uv` at v9.0.0 — `dist/setup/index.cjs`
-is 3,966,481 bytes, `.content` came back length **0**, and the raw media type
-returned all of it. The boundary is the binary megabyte, not 1,000,000: in
-`python/cpython`, `Python/executor_cases.c.h` at 1,028,882 bytes still inlines and
-`configure` at 1,074,405 does not.
-
-**The `action.yml` block above keeps the decode on purpose**, because a manifest
-cannot plausibly reach that size and the base64 round-trip there buys a second
-checked failure — the two `||` lines that make an unreadable ref loud. The rule is
-about the *artifact*, not the endpoint: reach for the raw media type whenever the
-path could be a build output. `scripts/precommit.py` already did, and its
-docstring already gave this reason, which is where the answer was sitting while
-this file went without it.
-
-And it answers the question the notes could not. Measured across the same bump:
+And the bundle answers the question the notes could not. Measured across the same
+bump:
 
 | | `isTagPush` in the bundle |
 |---|---|
