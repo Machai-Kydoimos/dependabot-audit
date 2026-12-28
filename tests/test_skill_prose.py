@@ -4923,6 +4923,40 @@ class TestARungThatAnsweredCanStillBeIncomplete(SkillHarness):
             ],
         )
 
+    def test_the_loop_reads_a_package_and_a_repository(self) -> None:
+        """`currency.py` prints one line for every ecosystem the PR moves, and names a hook
+        repository that is its own tool by owner/name. These are the ranges it printed for
+        a real three-ecosystem PR, on which `--package` asked PyPI for
+        `pre-commit/pre-commit-hooks` and exited 2."""
+        calls = _run_changelog_loop(
+            self._section(),
+            '"ruff 0.17.6 0.17.8" "rumdl 0.4.1 0.4.4" "pre-commit/pre-commit-hooks v5.0.0 v6.0.0" '
+            '"PyCQA/isort 5.10.1 5.11.0 --gap"',
+        )
+        self.assertEqual(
+            calls,
+            [
+                "--package ruff --from 0.17.6 --to 0.17.8",
+                "--package rumdl --from 0.4.1 --to 0.4.4",
+                "--repo-slug pre-commit/pre-commit-hooks --from v5.0.0 --to v6.0.0",
+                "--repo-slug PyCQA/isort --from 5.10.1 --to 5.11.0 --gap",
+            ],
+        )
+
+    def test_there_is_one_loop_and_every_reader_is_sent_to_it(self) -> None:
+        """Two copies came apart: `pre-commit.md`'s took a repository and `uv-lock.md`'s did
+        not, and a PR that moves both ecosystems was sent to each, over the same ranges."""
+        blocks = [
+            (path.name, block)
+            for path in (SKILL, *sorted((PLUGIN / "references").glob("*.md")))
+            for block in bash_blocks(path.read_text(encoding="utf-8"))
+            if "changelog.py" in block
+        ]
+        self.assertEqual([name for name, _ in blocks], ["uv-lock.md"])
+        self.assertIn("`references/uv-lock.md` § phase 2 has the changelog loop", self.flat(2))
+        hook = (PLUGIN / "references/pre-commit.md").read_text(encoding="utf-8")
+        self.assertIn("`uv-lock.md` § Phase 2 has the loop", " ".join(hook.split()))
+
     def test_the_write_mode_flag_is_documented_where_it_is_passed(self):
         self.assertIn("--write-mode", self.reachable(2))
         self.assertRegex(
@@ -6229,22 +6263,8 @@ class TestTheReferenceRunsAsWritten(SkillHarness):
         """#213. On #206 `changelog.py` printed the rulecheck.py call, and this reference
         never mentioned the script, which could not run on a hook bump anyway."""
         section = next(sec for name, sec in self._handoffs(2) if name == "pre-commit.md")
-        self.assertRegex(
-            section, r"(?s)`uv-lock\.md` § Phase 2 says.{0,120}`rulecheck\.py` settles"
-        )
+        self.assertRegex(section, r"(?s)`uv-lock\.md` § Phase 2 .{0,240}`rulecheck\.py`\s+settles")
         self.assertIn("installs **at the base**", section)
-
-    def test_the_changelog_loop_reads_a_package_and_a_repository(self) -> None:
-        """`currency.py` names a hook repository that is its own tool by owner/name, and
-        `--package` would ask PyPI for it."""
-        section = next(sec for name, sec in self._handoffs(2) if name == "pre-commit.md")
-        self.assertEqual(
-            _run_changelog_loop(section, '"ruff 0.16.9 0.17.6" "PyCQA/isort 5.10.1 5.11.0 --gap"'),
-            [
-                "--package ruff --from 0.16.9 --to 0.17.6",
-                "--repo-slug PyCQA/isort --from 5.10.1 --to 5.11.0 --gap",
-            ],
-        )
 
     def test_phase_3_supplies_a_runnable_advisory_query(self):
         """It had none. `audit.py` does the OSV batch for `uv.lock` and cannot
@@ -6333,6 +6353,7 @@ class TestTheFetchIsAssertedAgainstThePin(SkillHarness):
 
 import ci_state  # noqa: E402  (needs the sys.path insert above)
 import vendored  # noqa: E402  (needs the sys.path insert above)
+from discover import COVERED  # noqa: E402  (needs the sys.path insert above)
 
 
 class TestTheMergeStateProseMatchesTheScript(unittest.TestCase):
@@ -7429,7 +7450,8 @@ class TestAMovedHeadRestartsFromPhase0(SkillHarness):
         scope = self._block(1, 'echo "ecosystem: $ECOSYSTEM"')
         recheck = self._block(7, "--json headRefOid")
         cleanup = self._block(7, "/cleanup.py")
-        for ecosystem in ("uv.lock", "github-actions"):
+        # The last as `discover.py` writes it for a PR that moves both (#192).
+        for ecosystem in ("uv.lock", "github-actions", '"uv.lock github-actions"'):
             with self.subTest(ecosystem=ecosystem), tempfile.TemporaryDirectory() as tmp:
                 root = pathlib.Path(tmp)
                 origin, work, user = root / "origin.git", root / "work", root / "user"
@@ -7489,7 +7511,7 @@ class TestAMovedHeadRestartsFromPhase0(SkillHarness):
                 kept = [
                     line
                     for line in fetch.splitlines()
-                    if ecosystem == "uv.lock" or not line.startswith("git worktree add")
+                    if "uv.lock" in ecosystem or not line.startswith("git worktree add")
                 ]
 
                 def run(
@@ -7630,15 +7652,95 @@ class TestTheHandoffListAgreesWithTheOutputsTable(SkillHarness):
                 self.assertEqual(values, set(re.findall(r"`([^`]+)`", cell)))
 
     def test_the_ecosystems_are_the_ones_the_script_returns(self) -> None:
-        source = (PLUGIN / "scripts" / "discover.py").read_text(encoding="utf-8")
-        returned = {
-            node.value.elts[0].value
-            for func in ast.walk(ast.parse(source))
-            if isinstance(func, ast.FunctionDef) and func.name == "_ecosystem"
-            for node in ast.walk(func)
-            if isinstance(node, ast.Return)
-            and isinstance(node.value, ast.Tuple)
-            and isinstance(node.value.elts[0], ast.Constant)
-        }
-        self.assertIn("uv.lock", returned, "`_ecosystem` no longer returns (name, why)")
-        self.assertEqual(self._listed()["ECOSYSTEM"], returned | {"underivable"})
+        """`test_discover.py` holds that `scope()` answers with these and no others."""
+        self.assertEqual(
+            self._listed()["ECOSYSTEM"], {*COVERED, "unsupported", "unknown", "underivable"}
+        )
+
+
+class TestEveryEcosystemAPullRequestMovesIsAudited(SkillHarness):
+    """#192. Every per-ecosystem table was written for a PR that is one of its rows, and a
+    Dependabot multi-ecosystem PR is two or three of them. The way that goes wrong is
+    quiet: an audit that ran one row's method reads like one that ran them all."""
+
+    def test_phase_0_says_the_value_can_be_several(self) -> None:
+        phase0 = dict(self.phases)[0]
+        comment = phase0.split("#   ECOSYSTEM=<", 1)[1].split("#   SCOPE_GATE=", 1)[0]
+        row = next(r for r in phase0.splitlines() if r.startswith("| `$ECOSYSTEM` |"))
+        for where, text in (("the handoff's comment", comment), ("the outputs table", row)):
+            self.assertIn("several", text, f"{where} reads as one value")
+
+    def test_the_actions_row_that_skips_the_worktrees_is_for_actions_alone(self) -> None:
+        """Read as *contains `github-actions`*, it skips Phase 4 for the lockfile too."""
+        rows = [r for r in dict(self.phases)[0].splitlines() if "`$ECOSYSTEM=github-actions`" in r]
+        self.assertEqual(len(rows), 1, rows)
+        self.assertRegex(rows[0], r"\balone\b")
+
+    def test_phase_1_sends_the_reader_to_each_ones_method(self) -> None:
+        self.assertRegex(self.flat(1), r"each (?:one|ecosystem) `\$ecosystem` names")
+        self.assertRegex(self.flat(1), r"phases? 3, 4 and 5")
+
+    def test_the_verdict_is_read_over_all_of_them_and_a_hold_says_which(self) -> None:
+        verdicts = self.flat(7)
+        self.assertRegex(verdicts, r"first\*\* row that matches[^.]*every ecosystem")
+        hold = verdicts.split("- **hold** —", 1)[1].split("- **hold, pending", 1)[0]
+        self.assertRegex(hold, r"several ecosystems[^.]*which one")
+
+    def test_a_hold_says_to_close_the_pr_that_holds_up_its_group(self) -> None:
+        """Measured in a throwaway repository, 2026-12-27, over three runs made while the
+        group's PR was open. Dependabot files that PR under one ecosystem, and each job
+        for that one put its update off to "a separate job", which put it off again. Not
+        *every* update, as this said at first: the other ecosystems' came 24 minutes later
+        in a second PR, after the watch had ended. Dependabot's tracker has both reported."""
+        hold = self.flat(7).split("- **hold** —", 1)[1].split("- **hold, pending", 1)[0]
+        self.assertRegex(hold, r"left open[^.]*hold up later updates to its group[^.]*close it")
+
+    def test_the_command_a_hold_gives_takes_one_part_and_keeps_what_landed_since(self) -> None:
+        """Run as written, where the base has moved. Its first draft was `git checkout
+        pr-<N> -- <their files>`, which brings the whole old file back: tried on a real
+        PR, it took out a CI step `main` had gained since the bot branched."""
+        given = re.findall(r"`(git [^`]*<their files>[^`]*)`", dict(self.phases)[7])
+        self.assertEqual(len(given), 1, given)
+        command = given[0].replace("<N>", "7").replace("<their files>", "ci.yml")
+        steps = ["uses: a@1", "with: x", "with: y", "with: z", "with: q", "run: one"]
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            workflow, lock = repo / "ci.yml", repo / "uv.lock"
+
+            def commit(message: str, uses: str, pin: str, *more: str) -> str:
+                workflow.write_text("\n".join([uses, *steps[1:], *more]) + "\n", encoding="utf-8")
+                lock.write_text(f"{pin}\n", encoding="utf-8")
+                _git(repo, "add", "-A")
+                _git(repo, "commit", "-qm", message)
+                return subprocess.run(
+                    ["git", "rev-parse", "HEAD"],
+                    cwd=repo, capture_output=True, text=True, check=True,
+                ).stdout.strip()  # fmt: skip
+
+            _git(repo, "init", "-q", "-b", "main")
+            base = commit("base", "uses: a@1", "ruff 1")
+            _git(repo, "checkout", "-q", "-b", "pr-7")
+            commit("the bump", "uses: a@2", "ruff 2")
+            _git(repo, "checkout", "-q", "main")
+            commit("landed since", "uses: a@1", "ruff 1", "run: two")
+            _git(repo, "checkout", "-q", "-b", "by-hand")
+            done = subprocess.run(
+                ["bash", "-o", "pipefail", "-c", command],
+                cwd=repo, env={**os.environ, "BASE_SHA": base},
+                capture_output=True, text=True, check=False,
+            )  # fmt: skip
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(
+                workflow.read_text(encoding="utf-8").splitlines(),
+                ["uses: a@2", *steps[1:], "run: two"],
+            )
+            self.assertEqual(lock.read_text(encoding="utf-8"), "ruff 1\n", "the held part stays")
+
+    def test_the_report_has_a_row_for_each_ones_method(self) -> None:
+        template = (PLUGIN / "references/report-template.md").read_text(encoding="utf-8")
+        said = re.search(r"[^.]*several ecosystems[^.]*\.", " ".join(template.split()))
+        self.assertIsNotNone(said, "the template is written for one ecosystem")
+        sentence = said.group(0) if said else ""
+        self.assertIn("a row for each", sentence)
+        for row in ("Provenance", "Vulnerabilities", "Behavior change", "Local reproduction"):
+            self.assertIn(row, sentence)

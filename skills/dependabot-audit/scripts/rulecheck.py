@@ -487,8 +487,17 @@ class Tool:
         return [] if self.name == "ruff" else [NO_CODE_BLOCK_TOOLS]
 
     def named(self, code: str, preview: bool) -> list[str]:
+        """Flags that turn this rule on, whatever the config says of it.
+
+        ruff's `--select` also turns every other rule off, and `RUF100` is the one that
+        answers differently for it: it reports a `noqa` whose rule did not fire, so
+        alone it reports them all, in a repo that needs each one (#220). The rest keep
+        `--select`. Beside `D211` ruff drops `D203`, and beside `D212` `D213`, so a run
+        that added them to the config would be silent about a rule the tree carries.
+        """
         if self.name == "ruff":
-            return [*(["--preview"] if preview else []), "--select", code]
+            how = "--extend-select" if code == "RUF100" else "--select"
+            return [*(["--preview"] if preview else []), how, code]
         return ["--enable", code]
 
     def json(self) -> list[str]:

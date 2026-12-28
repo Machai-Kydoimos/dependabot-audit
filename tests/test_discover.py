@@ -16,20 +16,21 @@ from __future__ import annotations
 
 import contextlib
 import io
+import itertools
 import json
 import pathlib
 import subprocess
 import sys
 import tempfile
 import unittest
-from typing import Any
+from typing import Any, ClassVar
 from unittest import mock
 
 sys.path.insert(
     0, str(pathlib.Path(__file__).resolve().parent.parent / "skills/dependabot-audit/scripts")
 )
 
-from discover import UNDERIVABLE, cli, main
+from discover import COVERED, UNDERIVABLE, cli, main, scope
 
 HEAD = "h" * 40
 BASE = "b" * 40
@@ -740,6 +741,18 @@ class TestThePhase1ScopeGateIsDerivedRatherThanJudged(DiscoverHarness):
         report = self._json(fake)
         self.assertEqual(report["scope"]["verdict"], "underivable")
 
+    def test_a_file_nobody_could_read_does_not_hide_a_line_beyond_the_pin(self):
+        """Until 0.65.0 the withheld patch was the whole answer, so the report said the
+        gate could not be evaluated over a `run:` line it had read."""
+        run = "@@ -30,3 +30,3 @@\n-      - run: make test\n+      - run: make test || true\n"
+        fake = self._bot_pr(
+            [changed(".github/workflows/ci.yml", run), changed(".github/workflows/big.yml")]
+        )
+        report = self._json(fake)
+        self.assertEqual(report["scope"]["verdict"], "beyond")
+        self.assertIn(".github/workflows/ci.yml: - run: make test", report["scope"]["beyond"])
+        self.assertIn("withheld the patch for .github/workflows/big.yml", report["scope"]["why"])
+
     def test_a_patch_withheld_in_one_commit_is_not_covered_by_another(self):
         """Two of the bot's commits touch one file and only one carries a patch.
 
@@ -931,28 +944,26 @@ class TestAPreCommitBumpIsClassifiedAndGated(DiscoverHarness):
             f"the source line must be named: {report['scope']['beyond']}",
         )
 
-    def test_source_with_a_withheld_patch_is_underivable_not_beyond(self):
-        """The distinction the line gates exist for, and it is not pedantry.
-
-        This gate reads lines, so a file whose patch the API withheld has *no
-        lines to read* -- which is neither "clean" nor "this bump reached into
-        source". Answering `beyond` would be a claim about content nobody saw,
-        in the report's language for the most serious finding it has.
-        """
+    def test_source_is_beyond_the_pin_by_its_name_whether_or_not_its_patch_came(self):
+        """Until 0.65.0 this was `underivable`, on the reasoning that this gate reads
+        lines and there were none to read. What fires it is not a line: a hook bump has
+        no business in `src/`, and the same file beside `uv.lock` was `beyond` by its
+        name all along. A pin whose own patch was withheld is still `underivable`,
+        above."""
         fake = self._bot_pr(
             [changed(".pre-commit-config.yaml", rev_bump()), changed("src/app/core.py")]
         )
         report = self._json(fake)
-        self.assertEqual(report["scope"]["verdict"], "underivable")
-        self.assertIn("src/app/core.py", report["scope"]["why"])
+        self.assertEqual(report["scope"]["verdict"], "beyond")
+        self.assertEqual(report["scope"]["beyond"], ["src/app/core.py"])
 
-    def test_a_lockfile_beside_the_config_is_still_the_lockfile_ecosystem(self):
-        """Ordering matters and the lockfile wins. A repo that pins its tools in
-        `uv.lock` *and* runs them through pre-commit gets the ecosystem with the
-        artifact hashes, which is the stronger of the two Phase 1 methods."""
+    def test_a_lockfile_beside_the_config_is_both_ecosystems(self):
+        """Until 0.65.0 the lockfile won, for having the stronger Phase 1 method, and
+        the config beside it was *beyond the pin*. Each has its method, so both run."""
         fake = self._bot_pr([changed("uv.lock"), changed(".pre-commit-config.yaml", rev_bump())])
         report = self._json(fake)
-        self.assertEqual(report["scope"]["ecosystem"], "uv.lock")
+        self.assertEqual(report["scope"]["ecosystem"], "uv.lock pre-commit")
+        self.assertEqual(report["scope"]["verdict"], "clean")
 
     def test_a_nested_config_is_found_by_basename(self):
         """`pre-commit` does not require the file at the root, and a repo with
@@ -1099,3 +1110,176 @@ class TestOnePassWritesTheReportAndItsHandoff(DiscoverHarness):
             all(line.startswith("#") for line in written.splitlines() if reason in line),
             "a reason must never become an assignment",
         )
+
+
+ARGS_BUMP = "@@ -20,3 +20,3 @@\n-        args: [--fix]\n+        args: [--fix, --unsafe-fixes]\n"
+RUN_LINE = "@@ -30,3 +30,3 @@\n-      - run: make test\n+      - run: make test || true\n"
+
+
+class TestAPullRequestCanMoveSeveralEcosystems(DiscoverHarness):
+    """#192. Dependabot's `multi-ecosystem-groups` puts a repository's Python, Actions and
+    hook bumps in one PR, in one commit. 0.64.0 judged all of it by one ecosystem's rule:
+    on a real one, a workflow whose only change was two `uses:` lines was *beyond the
+    pin* of the `uv.lock` beside it, and that is a Hold.
+
+    **Widening a gate must not weaken it**, and this one decides whether the PR's code
+    gets a shell. So the files are divided, each is judged by its own ecosystem's rule
+    exactly as on its own, and the PR gets the most severe answer.
+    """
+
+    BOT_SHA = "1" * 40
+
+    # One changed file of each kind: what a PR of that file alone is judged, and the
+    # ecosystem it puts in `$ECOSYSTEM`, or "" for one that names none.
+    KINDS: ClassVar[dict[str, tuple[dict[str, Any], str, str]]] = {
+        "uv.lock": (changed("uv.lock"), "clean", "uv.lock"),
+        "a manifest": (changed("pyproject.toml"), UNDERIVABLE, ""),
+        "a workflow's pin": (
+            changed(".github/workflows/ci.yml", uses_bump()), "clean", "github-actions",
+        ),
+        "a workflow's command": (
+            changed(".github/workflows/test.yml", RUN_LINE), "beyond", "github-actions",
+        ),
+        "a workflow unread": (
+            changed(".github/workflows/big.yml"), UNDERIVABLE, "github-actions",
+        ),
+        "a hook's pin": (changed(".pre-commit-config.yaml", rev_bump()), "clean", "pre-commit"),
+        "a hook's flags": (
+            changed("docs/.pre-commit-config.yaml", ARGS_BUMP), "beyond", "pre-commit",
+        ),
+        "a hook unread": (changed("big/.pre-commit-config.yaml"), UNDERIVABLE, "pre-commit"),
+        "source": (changed("src/app/core.py", "@@ -1 +1 @@\n-x = 1\n+x = 2\n"), "beyond", ""),
+        "another lockfile": (changed("Cargo.lock"), UNDERIVABLE, "unsupported"),
+    }  # fmt: skip
+
+    def _bot_pr(self, files: list[dict[str, Any]]) -> Any:
+        fake, _ = self._fake(
+            commits=[commit(self.BOT_SHA, BOT)], commit_files={self.BOT_SHA: files}
+        )
+        return fake
+
+    def test_every_combination_takes_its_most_severe_files_answer(self) -> None:
+        """All 1,023 of them. Two kinds read differently in company, and both are written
+        out: a manifest is the lockfile's where the lockfile moved too, and a file nobody
+        claims beside another ecosystem's lockfile may be that ecosystem's manifest."""
+        severity = ("clean", UNDERIVABLE, "beyond")
+        seen: set[str] = set()
+        clean = 0
+        for size in range(1, len(self.KINDS) + 1):
+            for kinds in itertools.combinations(self.KINDS, size):
+                alone = {kind: self.KINDS[kind][1] for kind in kinds}
+                if "a manifest" in alone and "uv.lock" in alone:
+                    alone["a manifest"] = "clean"
+                if "source" in alone and "another lockfile" in alone:
+                    alone["source"] = UNDERIVABLE
+                got = scope([self.KINDS[kind][0] for kind in kinds], "the test")
+                want = max(alone.values(), key=severity.index)
+                self.assertEqual(got["verdict"], want, kinds)
+                named = {self.KINDS[kind][2] for kind in kinds}
+                order = [name for name in (*COVERED, "unsupported") if name in named]
+                self.assertEqual(got["ecosystem"], " ".join(order) or "unknown", kinds)
+                clean += want == "clean"
+                seen |= set(got["ecosystem"].split())
+        self.assertEqual(clean, 11, "of three pins and a manifest, less the manifest unlocked")
+        self.assertEqual(seen, {*COVERED, "unsupported", "unknown"})
+
+    def test_each_part_is_judged_as_it_is_on_its_own(self) -> None:
+        """The other half of the same promise, over the same combinations: the answer for
+        one ecosystem's files is the answer a PR of only those files gets."""
+        for size in range(2, len(self.KINDS) + 1):
+            for kinds in itertools.combinations(self.KINDS, size):
+                files = {self.KINDS[k][0]["filename"]: self.KINDS[k][0] for k in kinds}
+                got = scope(list(files.values()), "the test")
+                self.assertEqual(sorted(f for part in got["parts"] for f in part["files"]),
+                                 sorted(files), "each file is judged once")  # fmt: skip
+                for part in got["parts"]:
+                    own = scope([files[name] for name in part["files"]], "the test")
+                    for key in ("verdict", "ecosystem", "beyond", "comment_lines"):
+                        self.assertEqual(part[key], own[key], (kinds, part["ecosystem"], key))
+
+    def test_a_real_one_is_clean_and_names_both(self) -> None:
+        """The two files of a PR Dependabot opened on 2026-12-27 for a `uv` and a
+        `github-actions` entry sharing one group. The workflow's patch is whole."""
+        workflow = (
+            "@@ -13,10 +13,10 @@ jobs:\n"
+            "     name: Lint\n"
+            "     runs-on: ubuntu-latest\n"
+            "     steps:\n"
+            "-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0\n"
+            "+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1\n"
+            "         with:\n"
+            "           persist-credentials: false\n"
+            "-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0\n"
+            "+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2\n"
+            "         with:\n"
+            "           version: latest-known\n"
+            "           require-checksums: true"
+        )
+        fake = self._bot_pr(
+            [
+                changed(".github/workflows/ci.yml", workflow),
+                changed(
+                    "uv.lock", '@@ -23,40 +23,40 @@\n-version = "0.17.6"\n+version = "0.17.8"\n'
+                ),
+            ]
+        )
+        code, out, _ = self._run(fake)
+        self.assertEqual(code, 0, out)
+        self.assertIn("=== scope: CLEAN  [uv.lock github-actions]", out)
+
+    def test_a_line_beyond_one_pin_is_named_whatever_came_with_it(self) -> None:
+        files = [changed("uv.lock"), changed(".github/workflows/ci.yml", RUN_LINE)]
+        report = self._json(self._bot_pr(files))
+        self.assertEqual(report["scope"]["verdict"], "beyond")
+        self.assertIn(
+            ".github/workflows/ci.yml: - run: make test || true", report["scope"]["beyond"]
+        )
+        self.assertIn("github-actions: a changed line is neither", report["scope"]["why"])
+        self.assertNotIn("uv.lock:", report["scope"]["why"], "the lockfile's part is clean")
+
+    def test_an_ecosystem_with_no_rule_here_leaves_the_others_named(self) -> None:
+        """The boundary is that part's. The pins beside it still have their methods, and
+        `Cargo.toml` is not a file this bump had no business in."""
+        files = [
+            changed("Cargo.lock"),
+            changed("Cargo.toml"),
+            changed(".github/workflows/ci.yml", uses_bump()),
+        ]
+        report = self._json(self._bot_pr(files))
+        self.assertEqual(report["scope"]["ecosystem"], "github-actions unsupported")
+        self.assertEqual(report["scope"]["verdict"], UNDERIVABLE)
+        self.assertEqual(report["scope"]["beyond"], [])
+        self.assertIn("Cargo.lock", report["scope"]["why"])
+
+    def test_comments_are_counted_across_the_parts(self) -> None:
+        manifest = "@@ -1,2 +1,2 @@\n-#   - a@1 # v1\n+#   - a@2 # v2\n"
+        files = [
+            changed(".github/workflows/x.lock.yml", manifest + uses_bump()),
+            changed(".pre-commit-config.yaml", rev_bump() + "-# old\n+# new\n"),
+        ]
+        self.assertEqual(self._json(self._bot_pr(files))["scope"]["comment_lines"], 4)
+
+    def test_the_handoff_gives_a_shell_every_name(self) -> None:
+        """Sourced, because an unquoted list is a command: `ECOSYSTEM=uv.lock
+        github-actions` runs `github-actions` and leaves the variable unset."""
+        files = [changed("uv.lock"), changed(".github/workflows/ci.yml", uses_bump())]
+        _, out, _ = self._run(self._bot_pr(files), ["--shell"])
+        with tempfile.TemporaryDirectory() as tmp:
+            handoff = pathlib.Path(tmp) / "phase0.env"
+            handoff.write_text(out, encoding="utf-8")
+            done = subprocess.run(
+                ["bash", "-c", '. "$1"; printf "%s\n" "$ECOSYSTEM" "$SCOPE_GATE"', "-", str(handoff)],
+                capture_output=True, text=True, check=False,
+            )  # fmt: skip
+        self.assertEqual((done.stdout, done.stderr), ("uv.lock github-actions\nclean\n", ""))
+
+    def test_the_report_says_who_judged_what_and_what_runs_next(self) -> None:
+        files = [changed("uv.lock"), changed(".github/workflows/ci.yml", RUN_LINE)]
+        _, out, _ = self._run(self._bot_pr(files))
+        flat = " ".join(out.split())
+        self.assertIn("uv.lock: clean", flat)
+        self.assertIn("github-actions: beyond", flat)
+        self.assertIn("Phases 1 to 5 run each one's method", flat)
+        self.assertIn("one verdict, the most severe", flat)
+        _, one, _ = self._run(self._bot_pr([changed("uv.lock")]))
+        self.assertNotIn("each one's method", " ".join(one.split()))

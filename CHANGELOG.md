@@ -11,6 +11,165 @@ patch.
 
 ## [Unreleased]
 
+## [0.65.0] — 2026-12-28
+
+A Dependabot PR that moves several ecosystems at once can be audited (#192). Until now it
+was held at Phase 1 however clean each part was, and `fpga-board-sim`'s configuration
+keeps its uv and Actions updates in separate PRs for that reason. Two scripts also stop
+misreporting ruff's rules: `rulecheck.py` said a repository that runs `RUF100` does not
+(#220), and `changelog.py` left out entries about bugs in what a fix writes (#221).
+
+### One PR can move several ecosystems (#192)
+
+Dependabot's `multi-ecosystem-groups` puts a repository's uv, Actions and hook updates in
+one PR and one commit. `discover.py` judged all of it by one ecosystem's rule, so beside a
+`uv.lock` a workflow whose only change was its `uses:` pins was *beyond the pin*, and
+Phase 7 makes that a **Hold**.
+
+The files are divided now. Each is judged by its own ecosystem's rule, as in a PR of its
+own, and the PR takes the most severe answer. `$ECOSYSTEM` names them all (`uv.lock
+github-actions`), Phases 1 to 5 run each one's method, and the report has one verdict,
+since there is one commit to merge. A **Hold** says which ecosystem is why, gives the
+command that lands the others from a separate branch, and says to close the PR.
+
+Closing it matters because Dependabot files a group's PR under one of its ecosystems. In
+the throwaway repository set up for this, every job for that one put its update off while
+the PR was open. What the others proposed came once, 24 minutes after the run, in a second
+PR. With the first one closed, the next run proposed everything.
+
+Running the procedure on that repository's three-ecosystem PR turned up two faults that
+only such a PR shows. The changelog loop in `uv-lock.md` asked PyPI for the hook
+repository `pre-commit/pre-commit-hooks` and exited 2, where the copy in `pre-commit.md`
+did not. And `currency.py` printed ruff's range twice, once for `uv.lock` and once for
+the hook. There is one loop now, which takes both kinds, and each range is printed once.
+
+**Widening this gate must not weaken it**: it decides whether the PR's code gets a shell.
+A test judges all 1,023 combinations of ten kinds of file against what each is judged on
+its own, and a second one checks that every part's answer is the one it gets alone. A
+workflow line that is not a pin, a file no ecosystem claims and another ecosystem's
+lockfile stop the audit in any company.
+
+For a PR of one ecosystem, four answers change:
+
+- A source file beside a hook config is `beyond` by its name, as it always was beside
+  `uv.lock`. It was `underivable` where the API had withheld its patch.
+- A line beyond the pin is named even where another file's patch was withheld.
+- A stray file beside a workflow leaves `$ECOSYSTEM` at `github-actions`, not `unknown`.
+- A `pyproject.toml` that moved without a lockfile, beside a workflow or a hook config, is
+  `underivable`, as it is alone. It was `beyond`.
+
+### `RUF100` is checked beside the rules it reads (#220)
+
+`rulecheck.py` forces a rule on by running it alone, and `RUF100` reports a `noqa` whose
+rule did not fire. Alone it reports every one, so in this repository, which runs it and
+needs all 44 of its `noqa`s, the script said *this config does not run RUF100*. It is
+forced on beside the config's own rules now, and no other rule is. Every rule ruff has
+was run both ways over this repository and `fpga-board-sim`, 958 and 962 of them:
+`RUF100` is the only one that needs it, and `D203` and `D213` would go silent beside the
+`D211` and `D212` that `fpga-board-sim` runs.
+
+### ruff's own labels say which entries change what it writes (#221)
+
+ruff 0.17.8 fixed a `RUF068` fix that turned a tuple into a string, and
+`changelog.py --write-mode`, which lists the entries about what a fix writes, left it
+out: *Avoid turning a `__all__` tuple into a parenthesized expression* has none of the
+words it read. *Fix handling of parenthesized duplicate items*, two releases earlier, has
+no word any pattern could read.
+
+ruff's maintainers label their pull requests, `fixes` for a rule's fix and `formatter`
+for `ruff format`, so for ruff the labels choose, less the ones also labelled
+`documentation` or `performance`. Of 897 entries in 0.14.0 to 0.17.8, 149 are labelled
+so and the wording listed 37. Over 28 ruff bumps of two repositories, the labels name all
+64 rules whose fix was a bug, and the wording named 22. On 0.17.3 → 0.17.7 nine entries
+join the list and eight leave it, five of them documentation. Where the labels do not come
+back, the list is by wording and says so.
+
+Elsewhere there is only the wording, and it reads two shapes more: a negation and then a
+word for writing (*do not rewrite a thematic break into a setext underline*), and a rule's
+own fix (*MD007 fix*). They add 11 of rumdl's 4,043 entries, 9 of them right, and 20 of
+black's 1,040, all right. An entry whose own scope is `ci`, `docs`, `playground`,
+`release`, `schema` or `wasm` is no longer listed.
+
+### Mutation
+
+Each of 62 mutants failed its named test, beside a control that passed.
+
+- **Several ecosystems (#192), 41.** The least severe answer taken, or `underivable` over
+  `beyond`; a file no ecosystem claims not judged; a workflow or a hook config judged by
+  its name alone; `pyproject.toml` always the lockfile's, or never; an unread file hiding
+  a line beyond the pin, or read as clean; one ecosystem named of several; the handoff's
+  value unquoted. In the prose: one section read of several; a **Hold** that does not say
+  which, whose command takes every file or the whole old one, that leaves the PR open, or
+  that says every later update waits; and a hook repository asked of PyPI.
+- **ruff's labels (#221), 19.** Each of the four labels unread; the labels asked of another
+  project, or outside write mode; another repository's pull request taken for ruff's; a
+  failed call unsaid; a second batch not asked for; and each new wording dropped.
+- **`RUF100` (#220), 2.** Forced on alone, and every rule forced on beside the rest.
+
+Three survived a first run. Each was a test that asked too little, and asks for more now.
+
+### Replayed
+
+0.64.0's scripts beside these.
+
+**`discover.py`**:
+
+| PR | 0.64.0 | 0.65.0 |
+|---|---|---|
+| the throwaway repository's two-ecosystem PR | `beyond`, exit 1 | **`clean`**, both named, exit 0 |
+| its three-ecosystem PR | `beyond`, exit 1 | **`clean`**, all three named, exit 0 |
+| 54 bot PRs of `fpga-board-sim` and this repository | | the same answer on each |
+| those joined in 851 pairs, as one PR | `beyond` on each | 826 `clean`, and 25 `beyond` for a half that is so alone |
+| 45 public multi-ecosystem PRs | `beyond` on the 3 that mix only covered ecosystems | those 3 `clean`; 8 more name the covered part beside what stops them |
+
+On the three-ecosystem PR, `audit.py`, `currency.py`, `pipaudit.py`, `vendored.py`,
+`precommit.py`, `runners.py`, `rulecheck.py` and `ci_state.py` each read the part it is
+for, the changelog loop read all three ranges, and `exercised.py` found that CI had run
+every changed file.
+
+**`changelog.py --write-mode`**, by lines listed:
+
+| Range | 0.64.0 | 0.65.0 |
+|---|---|---|
+| ruff 0.17.7 → 0.17.8 | 3 | 3, with `RUF068` in and a parser fix out |
+| ruff 0.17.3 → 0.17.7 | 15 | 16: nine in, eight out |
+| ruff 0.16.10 → 0.17.2 | 13 | 15: three in, one out |
+| rumdl 0.2.78 → 0.3.0 | 64 | 66: `MD022` and `MD035` in |
+| rumdl 0.3.0 → 0.4.2 | 47 | 45: a `docs:` and a `schema:` entry out |
+| black 25.9.0 → 26.3.1 | 6 | the same 6 |
+
+**`rulecheck.py`**, asked about `RUF100`: on #206 it is live, where 0.64.0 said the config
+does not run it. On `fpga-board-sim` #489 and #495, which do not run it, the count of what
+it would report falls from 76 to 42.
+
+The issue asked whether Dependabot proposes the rest of a group again at once after
+`@dependabot ignore`. On a group's PR in the throwaway repository it did not. It stored
+the request within two seconds and ran the group's jobs again, but two of the three put
+their updates off as before. After 44 minutes no new PR had opened, and the old one was
+still open with the ignored update in it, though its own text says the command closes it.
+Closing it stays the advice.
+
+A comment can also get no answer. Four of the seven sent there got none, the last two in
+42 minutes and the first two in 14 hours. One of those, sent again, was carried out in
+under a minute.
+
+**A whole audit** of the three-ecosystem PR, by a fresh session in a fresh clone on this
+version: merge as-is, confidence medium, for $2.29. It ran each ecosystem's own checks,
+gave the PR one verdict, and counted six pins where the PR's title says two updates.
+`changelog.py` named `RUF068` to it, which 0.64.0's script leaves out of the same range.
+An earlier run, cut off by a usage limit after $1.85, wrote no report.
+
+Two findings for a later version. Neither moved the verdict, though the first is why the
+confidence is not high:
+
+- **`precommit.py` calls `pre-commit/pre-commit-hooks` "NOT PyPI"**, and has since 0.38.0.
+  It reads the `language` of every hook in the repository, and two there are `fail`, which
+  installs nothing. The two hooks that PR uses are `python`. So the audit reported the
+  package as unchecked, as the script told it to. OSV lists nothing for either version.
+- **`audit.py` says a release dropped wheels when only the order of their tags changed**,
+  and has since 0.45.0. ruff 0.17.7 wrote the two platform tags of six wheels the other
+  way round, and lost none. The audit's report left the line out.
+
 ## [0.64.0] — 2026-12-27
 
 A `pre-commit` bump now gets the same scripted answers as a `uv.lock` one. The command
@@ -8239,7 +8398,8 @@ gives the read-only subset a name.
 - Repo specifics are derived every run and never cached; only non-derivable
   landmines are persisted, via the Phase 8 learning loop.
 
-[Unreleased]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.64.0...HEAD
+[Unreleased]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.65.0...HEAD
+[0.65.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.64.0...v0.65.0
 [0.64.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.63.0...v0.64.0
 [0.63.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.62.0...v0.63.0
 [0.62.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.61.0...v0.62.0

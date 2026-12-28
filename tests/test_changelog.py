@@ -381,7 +381,7 @@ MYPY_241_EXCERPT = MYPY_24_EXCERPT.replace(
 
 
 class Repo:
-    """One repository as the six calls in `changelog.py` see it."""
+    """One repository as the calls in `changelog.py` see it."""
 
     def __init__(
         self,
@@ -415,6 +415,9 @@ class Repo:
         # The tag list does not come back, while each tag still resolves on its own.
         self.tags_fail = False
         self.dates_fail = False
+        # pull request -> its labels. One that is absent is one GitHub cannot resolve.
+        self.labels: dict[int, list[str]] = {}
+        self.labels_fail = False
 
     @property
     def files_at_head(self) -> dict[str, str]:
@@ -460,6 +463,13 @@ def fake_gh(repo: Repo, log: list[str] | None = None) -> Any:
             asked = [t for t in re.findall(r'"refs/tags/([^"]+)"', joined) if t in repo.tags]
             made = {tag: repo.tagged.get(tag, "2026-08-26T00:00:00Z") for tag in asked}
             return None if repo.dates_fail else "".join(f"{t}\t{at}\n" for t, at in made.items())
+        # Asked for by URL, a pull request that is gone is null and the rest still come
+        # back. Asked for by number it fails the whole query, so nothing answers that here.
+        at = rf'resource\(url:"https://github\.com/{re.escape(repo.slug)}/pull/(\d+)"\)'
+        pulls = [int(number) for number in re.findall(at, joined)]
+        if "graphql" in args and pulls:
+            rows = [{"number": n, "labels": repo.labels[n]} for n in pulls if n in repo.labels]
+            return None if repo.labels_fail else "".join(json.dumps(r) + "\n" for r in rows)
         if "/compare/" in joined:
             return "\n".join(json.dumps(m) for m in repo.commits)
         # No `?ref=` means the default branch, which is a different document.
@@ -476,7 +486,9 @@ def fake_gh(repo: Repo, log: list[str] | None = None) -> Any:
 
 
 class ChangelogHarness(unittest.TestCase):
-    def run_main(self, repo: Repo, *argv: str) -> tuple[int, str, str]:
+    def run_main(
+        self, repo: Repo, *argv: str, log: list[str] | None = None
+    ) -> tuple[int, str, str]:
         """(exit status, stdout, the evidence file's text).
 
         The file is read before the temporary directory goes, because the
@@ -487,7 +499,7 @@ class ChangelogHarness(unittest.TestCase):
             full = ["changelog.py", "--scratch", scratch, "--repo-slug", repo.slug, *argv]
             out = io.StringIO()
             with (
-                mock.patch("changelog._gh", fake_gh(repo)),
+                mock.patch("changelog._gh", fake_gh(repo, log)),
                 mock.patch.object(sys, "argv", full),
                 contextlib.redirect_stdout(out),
             ):
@@ -1649,6 +1661,40 @@ class TestFixModeLinesInTheProseAreListed(ChangelogHarness):
         self.assertRegex(out, r"rules they name: [^\n]*MD032")
         self.assertRegex(out, r"rules they name: [^\n]*MD077")
 
+    def test_a_fix_kept_from_writing_the_wrong_thing_is_listed(self) -> None:
+        """#221. rumdl 0.3.0 stopped `MD035`'s fix from turning a paragraph into a
+        heading, and its line says so with neither a `stop` nor a `keep`. Recorded
+        2026-12-27 from rumdl's and black's changelogs, each beside a line of the same
+        words that is about speed, detection or the project's own releases."""
+        listed = (
+            "**MD035**: do not rewrite a thematic break into a setext underline",
+            "**MD022**: do not add a blank line above a heading that opens its list item",
+            "**MD041**: never move or promote headings across GitHub Agentic Workflow control "
+            "boundaries",
+            "**MD033: Don't remove HTML tags that can't be converted to Markdown**",
+            "Fixes ping-pong bug where MD007 fix would then trigger MD005, destroying nesting "
+            "structure",
+            "Avoid adding redundant parentheses around unsplittable strings (#5544)",
+            "Don't hug comparators if they already fit on one line (#5839)",
+        )
+        others = (
+            "**release**: never replace published GitHub Release assets",
+            "**ci**: stop flagging complete dependency reports as failed",
+            "**playground**: render problems in pages and keep the list while checking",
+            "**config**: don't create phantom rule entries for unconvertible values",
+            "Prevents string slicing panics with German umlauts",
+            "Avoid redundant lexer token bookkeeping",
+            "Avoid quadratic comment placement by sharing parser tokens",
+        )
+        repo = Repo(
+            "example/tool",
+            releases=[("1.1", "".join(f"- {ln}\n" for ln in (*listed, *others))), ("1.0", "")],
+            commits=["chore: bump version to 1.1"],
+        )
+        _, out, _ = self.run_main(repo, "--from", "1.0", "--to", "1.1", "--write-mode")
+        shown = [entry for _, entry in self.listed(out)]
+        self.assertEqual(shown, [line.replace("**", "")[:110] for line in listed])
+
     def test_the_rules_they_name_go_to_rulecheck_not_to_the_config(self) -> None:
         """Until 0.61.0 this print said a rule the config turns off is inert here.
         Both #438 replays on 0.61.0's first cut received it, read `disable =
@@ -1768,6 +1814,128 @@ class TestFixModeLinesInTheProseAreListed(ChangelogHarness):
         flat = " ".join(out.split())
         self.assertIn("None of these unreconciled commits carries the destructive-fix shape", flat)
         self.assertNotIn("None carries the destructive-fix shape", flat)
+
+
+# Recorded 2026-12-27 from ruff's notes, 0.15.6 to 0.17.8: each pull request, the labels
+# ruff's maintainers gave it, and its entry.
+RUFF_ENTRIES = {
+    30274: (
+        ["bug", "fixes"],
+        "\\[`ruff`\\] Avoid turning a `__all__` tuple into a parenthesized expression (`RUF068`)",
+    ),
+    30493: (
+        ["bug", "fixes"],
+        "Fix handling of parenthesized duplicate items (`B033`, `RUF068`)",
+    ),
+    31754: (
+        ["bug", "formatter"],
+        "Keep comments before a mapping capture stable across formatting passes",
+    ),
+    23764: (["bug"], "\\[`ruff`\\] Avoid syntax errors in `RUF036` fixes"),
+    31815: (["bug", "parser"], "Preserve implicit parentheses when re-lexing a logical line"),
+    30148: (
+        ["bug", "rule"],
+        "\\[`pydoclint`\\] Stop parsing parameters at unknown NumPy and Google section headings "
+        "(`DOC102`)",
+    ),
+    31976: (
+        ["performance", "formatter"],
+        "Avoid quadratic comment placement by sharing parser tokens",
+    ),
+    30447: (
+        ["documentation", "formatter"],
+        "Fix the multiline string example in Known Deviations from Black",
+    ),
+}
+RUFF_WRITES = (30274, 30493, 31754, 23764)
+
+
+class TestRuffsLabelsSayWhichEntriesChangeWhatItWrites(ChangelogHarness):
+    """#221. ruff 0.17.6 and 0.17.8 each fixed a `RUF068` fix that breaks `__all__`, and
+    the fix-mode list named neither. One entry is worded a way it did not read, and no
+    wording could find the other. ruff's maintainers label the pull requests, so for
+    ruff the labels choose."""
+
+    def ruff(self, *more: str, slug: str = "astral-sh/ruff") -> Repo:
+        at = f"https://github.com/{slug}/pull"
+        entries = [f"- {text} ([#{n}]({at}/{n}))" for n, (_, text) in RUFF_ENTRIES.items()]
+        repo = Repo(
+            slug,
+            releases=[
+                ("0.17.8", "### Bug fixes\n\n" + "\n".join([*entries, *more]) + "\n"),
+                ("0.17.7", ""),
+            ],
+            commits=["Bump 0.17.8 (#32000)"],
+        )
+        repo.labels = {number: labels for number, (labels, _) in RUFF_ENTRIES.items()}
+        return repo
+
+    def shown(self, repo: Repo, log: list[str] | None = None) -> tuple[list[str], str]:
+        argv = ("--from", "0.17.7", "--to", "0.17.8", "--write-mode")
+        _, out, _ = self.run_main(repo, *argv, log=log)
+        block = out.split("fix-mode lines in the prose", 1)[-1].split("rules they name", 1)[0]
+        return re.findall(r"^  line +\d+  (.*)$", block, re.MULTILINE), out
+
+    def entry(self, number: int) -> str:
+        return RUFF_ENTRIES[number][1].replace("\\", "")
+
+    def test_the_labels_choose_and_not_the_wording(self) -> None:
+        shown, out = self.shown(self.ruff())
+        self.assertEqual(shown, [self.entry(number) for number in RUFF_WRITES])
+        self.assertIn("rules they name: B033, RUF036, RUF068.", out)
+        self.assertIn("chosen by the labels astral-sh/ruff gives its own pull requests", out)
+
+    def test_one_pull_request_that_is_gone_costs_only_its_own_labels(self) -> None:
+        """ruff 0.17.0's notes link #28405, which GitHub answers 404 for."""
+        gone = (
+            "- \\[`refurb`\\] Mark fix unsafe and move to `suspicious` (`FURB152`) "
+            "([#28405](https://github.com/astral-sh/ruff/pull/28405))"
+        )
+        shown, _ = self.shown(self.ruff(gone))
+        self.assertIn(self.entry(30493), shown, "a label the wording cannot stand in for")
+        self.assertNotIn(self.entry(31815), shown)
+
+    def test_a_gap_of_more_than_one_query_is_asked_about_to_the_end(self) -> None:
+        """100 to a query, and ruff's 0.17.3...0.17.7 has 102 entries. The last one here
+        has a label and no word."""
+        at = "https://github.com/astral-sh/ruff/pull"
+        many = [f"- Entry {n} ([#{n}]({at}/{n}))" for n in range(40000, 40150)]
+        repo = self.ruff(*many)
+        repo.labels |= {40149: ["fixes"]}
+        shown, _ = self.shown(repo)
+        self.assertEqual(shown[-1], "Entry 40149")
+
+    def test_labels_that_do_not_come_back_leave_the_wording_and_say_so(self) -> None:
+        repo = self.ruff()
+        repo.labels_fail = True
+        shown, out = self.shown(repo)
+        self.assertIn(self.entry(30274), shown)
+        self.assertIn(self.entry(31815), shown, "the wording cannot tell a parser's fix")
+        self.assertNotIn(self.entry(30493), shown)
+        self.assertIn("astral-sh/ruff's labels did not come back", out)
+        self.assertNotIn("chosen by the labels", out)
+
+    def test_an_entry_with_no_pull_request_is_read_by_its_wording(self) -> None:
+        plain = "- Lambda parameters are now kept on the same line"
+        shown, _ = self.shown(self.ruff(plain))
+        self.assertIn(plain[2:], shown)
+
+    def test_another_repositorys_pull_request_is_not_this_ones(self) -> None:
+        """The number is ruff's `fixes` one, and the link is not ruff's."""
+        other = "- Update salsa ([#30493](https://github.com/salsa-rs/salsa/pull/30493))"
+        repo = self.ruff(other)
+        shown, _ = self.shown(repo)
+        self.assertNotIn("Update salsa", " ".join(shown))
+
+    def test_nothing_is_asked_where_the_labels_would_not_be_read(self) -> None:
+        """A repo that does not write with the tool, and a project that is not ruff and
+        links pull requests of its own."""
+        log: list[str] = []
+        self.run_main(self.ruff(), "--from", "0.17.7", "--to", "0.17.8", log=log)
+        shown, out = self.shown(self.ruff(slug="example/ruff"), log=log)
+        self.assertEqual([call for call in log if "resource(" in call], [])
+        self.assertIn(self.entry(31815), shown, "its wording is what there is")
+        self.assertNotIn("labels", out)
 
 
 class TestTheReconciliationCanAlsoSayYes(ChangelogHarness):

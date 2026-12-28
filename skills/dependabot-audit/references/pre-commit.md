@@ -49,8 +49,8 @@ command instead of a day.
 
 ## Phase 1 — Scope and provenance
 
-**Phase 0 already derived the gate.** `discover.py` classifies a bump touching
-`.pre-commit-config.yaml` as `ECOSYSTEM=pre-commit` and reads the diff's *lines*,
+**Phase 0 already derived the gate.** `discover.py` puts `pre-commit` in `$ECOSYSTEM`
+for a bump touching `.pre-commit-config.yaml` and reads its *lines*,
 exactly as it does for `uses:`: every changed line must be a `rev:` line or a
 comment. Read `$SCOPE_GATE`; do not re-derive one here.
 
@@ -112,25 +112,11 @@ its tool, and then the script says no tag installs the newest yet.
 | the tool is *not on PyPI*: the hook's `language` is `node`, say | **the boundary. Report it.** Do not improvise a recipe from the shape of the PyPI one |
 
 **`scripts/audit.py` does not apply here**: it takes a lockfile, and a hook bump has
-none. The changelog does, once per range `currency.py` printed:
-
-```bash
-# Fresh call: nothing survives one, so re-derive $SCRATCH and re-source Phase 0.
-REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner); SCRATCH="${SCRATCH:-${TMPDIR:-/tmp}/dbaudit-${REPO/\//-}-<N>}"
-. "$SCRATCH/phase0.env" || { echo "no handoff in $SCRATCH — re-run Phase 0" >&2; exit 2; }
-
-# Read each whole: a `| tail` cuts the scan and the prose.
-for r in <currency.py's changelog.py ranges, adopted and gap>; do set -- $r
-  case $1 in */*) from=--repo-slug ;; *) from=--package ;; esac
-  python3 "${SCRIPTS:?not in the handoff — re-run Phase 0}/changelog.py" \
-    --scratch "$SCRATCH" $from "$1" --from "$2" --to "$3" ${4:+"$4"}
-  echo "changelog exit: $?"
-done
-```
-
-`uv-lock.md` § Phase 2 says how to read what it prints, when to add `--write-mode`,
-and how `rulecheck.py` settles a rule it names. All three hold here unchanged: the
-tool that runs is the one the `rev:` installs **at the base**, under the hook's `args:`.
+none. The changelog does. `uv-lock.md` § Phase 2 has the loop, which reads a hook
+repository's range as well as a package's, and says how to read what it prints, when to
+add `--write-mode`, and how `rulecheck.py` settles a rule it names. All of it holds here
+unchanged: the tool that runs is the one the `rev:` installs **at the base**, under the
+hook's `args:`.
 
 **A tag that looks like a version is making a claim.** `precommit.py` compares it
 against the packaging pin and reports a disagreement as a finding, because a

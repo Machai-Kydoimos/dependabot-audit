@@ -114,6 +114,11 @@ view of `ruff` returns *current* and *clean*, correctly, about the wrong
 artifact. That bump is this repository's own #99, and finding the cause by hand
 took a day; the script isolates it to the field in one call.
 
+**One PR can move all three.** Dependabot's `multi-ecosystem-groups` puts a week's
+bumps in one commit, and the audit follows it: each changed file has to pass its own
+ecosystem's scope rule, each ecosystem gets its own method, and the PR gets one
+verdict, the most severe.
+
 **npm, Cargo and Go are out of scope** — not unimplemented, out of scope. Their
 recipes were removed rather than left as sketches, on this file's own rule: an
 unverified verifier is worse than none, because it emits confident green output

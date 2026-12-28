@@ -187,6 +187,41 @@ FIX_MODE = re.compile(
     r"|\b(?:list|rule|document|warning|its|their|the|a|an|this)\s+fix(?:es)?\b",
     re.IGNORECASE,
 )
+# Two shapes more (#221), for a fix *kept from* writing something wrong. A negation and
+# then a word for writing, `do not rewrite a thematic break into a setext underline`: a
+# bare `avoid` is ordinary English (see `DESTRUCTIVE`), and the verb after it is what
+# tells a write from speed or detection. And a rule's own fix, `MD007 fix`, `` `W391`
+# fixes``. The verbs are the ones rumdl's, black's and ruff's changelogs use. Measured
+# 2026-12-27, they add 11 entries of rumdl's 4,043, 9 of them right, and 20 of
+# black's 1,040, all right.
+FIX_WRITES = re.compile(
+    r"\b(?:avoid(?:s|ed|ing)?|do(?:es)? not|don't|doesn't|never|prevent(?:s|ed|ing)?)\s+"
+    r"(?:turn|convert|chang|introduc|remov|delet|rewrit|replac|drop|emit|generat|produc|add"
+    r"|insert|merg|quot|split|mov|wrap|unwrap|reflow|hug|explod|normaliz|join|strip|collaps)"
+    r"\w*\b"
+    r"|(?:`[^`]+`|\b(?:MD\d{3}|[A-Z]{1,4}\d{3,4}))\s+(?:auto-?)?fix(?:es)?\b",
+    re.IGNORECASE,
+)
+# An entry whose own scope is not the tool: `release: never replace published GitHub
+# Release assets`. rumdl's changelog has 6 in either pattern's words, none about a fix.
+NOT_THE_TOOL = re.compile(r"(?:ci|docs|playground|release|schema|wasm)\b[^:]*:", re.IGNORECASE)
+
+# Where a project says it itself, that is the answer and the wording is not: {slug: (the
+# labels for a change to what it writes, those that say it is not one)}. ruff labels
+# `fixes` what a rule's fix writes and `formatter` what `ruff format` does. Of 897
+# entries in 0.14.0...0.17.8, 149 carry one, and the two patterns above list 57 of
+# those: `Fix handling of parenthesized duplicate items (`B033`, `RUF068`)` has no word
+# to read. Over 28 ruff bumps of two repositories the labels name all 64 rules whose
+# fix was a bug, and `FIX_MODE` named 22.
+WRITE_LABELS = {
+    "astral-sh/ruff": (
+        frozenset({"fixes", "formatter"}),
+        frozenset({"documentation", "performance"}),
+    ),
+}
+PULL_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)", re.IGNORECASE)
+PULL_LABELS = "query{%s} fragment labelled on PullRequest{number labels(first:50){nodes{name}}}"
+
 # A rule the line names: rumdl's `MD032`, ruff's `UP040`, `SIM109`, `PLR6104`. The
 # config is what says whether this repo runs it.
 RULE_ID = re.compile(r"\b(?:MD\d{3}|[A-Z]{1,4}\d{3,4})\b")
@@ -1406,19 +1441,66 @@ def entry_text(line: str) -> str:
     return re.sub(r"\s+", " ", text.replace("\\[", "[").replace("\\]", "]")).strip()
 
 
-def fix_mode_lines(lines: list[str], index: list[tuple[int, int, str]]) -> list[tuple[int, str]]:
-    """(line, text) for each prose line that reads like a change to what a fix writes,
-    at its first line only: rung 1 so often carries rung 2 verbatim (#185)."""
+def pull_of(line: str, slug: str) -> int | None:
+    """The pull request of `slug` this entry links last, which is the one it is for."""
+    own = [int(n) for at, n in PULL_URL.findall(line) if at.lower() == slug.lower()]
+    return own[-1] if own else None
+
+
+def pull_labels(slug: str, numbers: list[int]) -> dict[int, frozenset[str]] | None:
+    """{pull request: its labels}, for each GitHub still resolves; None if a call failed.
+
+    By URL and not by number: `pullRequest(number:)` fails the whole query over one that
+    is gone, and ruff 0.17.0's notes link one that is.
+    """
+    found: dict[int, frozenset[str]] = {}
+    for start in range(0, len(numbers), 100):
+        asked = " ".join(
+            f'p{n}:resource(url:"https://github.com/{slug}/pull/{n}"){{...labelled}}'
+            for n in numbers[start : start + 100]
+        )
+        out = _gh(
+            [
+                "api", "graphql", "-f", f"query={PULL_LABELS % asked}", "--jq",
+                ".data[] | select(.number) | {number, labels: [.labels.nodes[].name]}",
+            ]
+        )  # fmt: skip
+        if out is None:
+            return None
+        for row in map(json.loads, out.splitlines()):
+            found[row["number"]] = frozenset(row["labels"])
+    return found
+
+
+def prose_of(lines: list[str], index: list[tuple[int, int, str]]) -> list[tuple[int, str]]:
+    """(line number, line) for every line of rungs 1 and 2."""
+    spans = [(start, end) for start, end, label in index if label.startswith("rung ")]
+    return [(n, lines[n - 1]) for start, end in spans for n in range(start, end + 1)]
+
+
+def fix_mode_lines(
+    prose: list[tuple[int, str]], slug: str = "", labels: dict[int, frozenset[str]] | None = None
+) -> list[tuple[int, str]]:
+    """(line, text) for each prose line that is a change to what a fix writes, at its
+    first line only: rung 1 so often carries rung 2 verbatim (#185).
+
+    By the project's own labels where `labels` has the line's pull request, and by its
+    wording where it does not.
+    """
+    wrote, other = WRITE_LABELS.get(slug.lower(), (frozenset[str](), frozenset[str]()))
     seen: set[str] = set()
     found = []
-    for start, end, label in index:
-        if not label.startswith("rung "):
+    for number, line in prose:
+        text = entry_text(line)
+        key = normalise(text)
+        if not key or key in seen or NOT_THE_TOOL.match(text):
             continue
-        for number in range(start, end + 1):
-            text = entry_text(lines[number - 1])
-            key = normalise(text)
-            if not key or key in seen or not FIX_MODE.search(text):
-                continue
+        given = (labels or {}).get(pull_of(line, slug) or 0)
+        if given is None:
+            is_one = bool(FIX_MODE.search(text) or FIX_WRITES.search(text))
+        else:
+            is_one = not given & other and bool(given & wrote or FIX_WRITES.search(text))
+        if is_one:
             seen.add(key)
             found.append((number, text))
     return found
@@ -1620,7 +1702,15 @@ def main() -> int:
             print(f"  ... and {len(words) - SHOWN_WORDS} more with the words alone, in the file")
     else:
         print("security-shaped lines: none -- no advisory id, heading or word in the file.")
-    fixes = fix_mode_lines(lines, index)
+    entries = prose_of(lines, index)
+    labels, chosen = None, ""
+    if args.write_mode and slug.lower() in WRITE_LABELS:
+        pulls = sorted({pull for _, line in entries if (pull := pull_of(line, slug))})
+        labels = pull_labels(slug, pulls)
+        chosen = f"(chosen by the labels {slug} gives its own pull requests, and by naming a fix)"
+        if labels is None:
+            chosen = f"({slug}'s labels did not come back: by wording, which misses over half)"
+    fixes = fix_mode_lines(entries, slug, labels)
     if fixes and not args.write_mode:
         print(
             f"fix-mode lines in the prose: {len(fixes)}, not listed -- this repo does not "
@@ -1631,6 +1721,8 @@ def main() -> int:
             "fix-mode lines in the prose -- this repo runs the tool in write mode, so each\n"
             f"can be a bug in what a fix wrote here ({len(fixes)}, first line of each):"
         )
+        if chosen:
+            print(chosen)
         for number, text in fixes[:SHOWN_FIX_MODE]:
             print(f"  line {number:>4}  {text[:110]}")
         if len(fixes) > SHOWN_FIX_MODE:

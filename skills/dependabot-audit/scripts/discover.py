@@ -72,6 +72,9 @@ UNDERIVABLE = "underivable"
 # not evidence. This is the cheaper, earlier signal that decides which reference
 # and which Phase 1 method apply, and it is deliberately not a second opinion on
 # the sniff.
+#
+# `COVERED` is every ecosystem with a rule here, in the order `$ECOSYSTEM` names them.
+COVERED = ("uv.lock", "github-actions", "pre-commit")
 MANIFESTS = frozenset({"uv.lock", "pyproject.toml"})
 WORKFLOW_DIRS = (".github/workflows/", ".github/actions/")
 
@@ -476,28 +479,23 @@ def bump_files(
     return files, f"the whole $BASE_SHA..pr-<N> diff — {why_split}"
 
 
-def _ecosystem(names: list[str]) -> tuple[str, str]:
-    """Which Phase 1 method applies, from the filenames alone."""
-    for filename in names:
-        base = filename.rsplit("/", 1)[-1]
-        if base in UNSUPPORTED_LOCKFILES:
-            return "unsupported", (
-                f"the diff carries a {base} ({UNSUPPORTED_LOCKFILES[base]}). This plugin "
-                "verifies uv.lock, GitHub Actions and pre-commit end to end and nothing "
-                "else — report "
-                "that boundary, and do not improvise a recipe from the shape of the ones "
-                "that are here"
-            )
-    if any(filename.rsplit("/", 1)[-1] == "uv.lock" for filename in names):
-        return "uv.lock", ""
-    if all(filename.startswith(WORKFLOW_DIRS) for filename in names):
-        return "github-actions", ""
-    # After both, and the order is the answer to a real case: a repo that pins
-    # its tools in `uv.lock` *and* runs them through pre-commit gets the
-    # ecosystem with the artifact hashes, which is the stronger Phase 1 method.
-    if any(filename.rsplit("/", 1)[-1] == PRE_COMMIT_CONFIG for filename in names):
-        return "pre-commit", ""
-    return "unknown", ""
+def _basename(filename: str) -> str:
+    return filename.rsplit("/", 1)[-1]
+
+
+def _claimant(filename: str, *, locked: bool) -> str:
+    """The covered ecosystem whose rule judges this file, or "" where none does.
+
+    One each, so nothing is judged twice or skipped. A `pyproject.toml` is the
+    lockfile's only where a lockfile moved too: on its own it is pip with nothing
+    locked, and there is no rule for that here.
+    """
+    base = _basename(filename)
+    if base == "uv.lock" or (locked and base in MANIFESTS):
+        return "uv.lock"
+    if filename.startswith(WORKFLOW_DIRS):
+        return "github-actions"
+    return "pre-commit" if base == PRE_COMMIT_CONFIG else ""
 
 
 # The two ecosystems whose pin is a *line* rather than a file. Both gates are the
@@ -506,28 +504,34 @@ def _ecosystem(names: list[str]) -> tuple[str, str]:
 PIN_LINE = {"github-actions": ("`uses:`", USES_LINE), "pre-commit": ("`rev:`", REV_LINE)}
 
 
-def _line_gate(
-    files: list[dict[str, Any]], ecosystem: str, common: dict[str, Any]
+def _part(
+    ecosystem: str,
+    files: list[dict[str, Any]],
+    verdict: str,
+    why: str,
+    *,
+    beyond: list[str] | None = None,
+    comment_lines: int = 0,
 ) -> dict[str, Any]:
+    return {
+        "ecosystem": ecosystem,
+        "verdict": verdict,
+        "why": why,
+        "files": sorted(entry.get("filename") or "" for entry in files),
+        "beyond": beyond or [],
+        "comment_lines": comment_lines,
+    }
+
+
+def _line_gate(files: list[dict[str, Any]], ecosystem: str) -> dict[str, Any]:
     """Phase 1's gate for an ecosystem pinned by a line, not by a file.
 
     The lockfile rule reads names; this one reads *lines*, so this is the only
     shape that needs the patch — and a withheld patch is therefore only
-    underivable here.
+    underivable here. A line that is beyond the pin outranks one nobody could read:
+    it is a finding whatever the other file holds.
     """
     what, pattern = PIN_LINE[ecosystem]
-    withheld = [entry.get("filename") or "" for entry in files if entry.get("patch") is None]
-    if withheld:
-        return {
-            "verdict": UNDERIVABLE,
-            "ecosystem": ecosystem,
-            "beyond": [],
-            "why": (
-                f"the API withheld the patch for {', '.join(sorted(withheld))} — binary, "
-                "or past its size limit. No lines to read is not 'no lines beyond the pin'"
-            ),
-            **common,
-        }
     beyond = []
     comments = 0
     for entry in files:
@@ -538,20 +542,63 @@ def _line_gate(
                 comments += 1
                 continue
             beyond.append(f"{entry.get('filename')}: {line.strip()}")
-    return {
-        **common,
-        "verdict": "beyond" if beyond else "clean",
-        "ecosystem": ecosystem,
-        "beyond": beyond,
-        # After the spread: `common` carries the 0 every other branch wants, and a
-        # key repeated in a literal takes its last value.
-        "comment_lines": comments,
-        "why": (
-            f"a changed line is neither a {what} pin nor a comment"
-            if beyond
-            else f"every changed line across every file is a {what} line or a comment"
-        ),
-    }
+    unread = sorted(entry.get("filename") or "" for entry in files if entry.get("patch") is None)
+    withheld = f"the API withheld the patch for {', '.join(unread)}"
+    if beyond:
+        verdict, why = "beyond", f"a changed line is neither a {what} pin nor a comment"
+        if unread:
+            why += f", and {withheld}"
+    elif unread:
+        verdict = UNDERIVABLE
+        why = (
+            f"{withheld} — binary, or past its size limit. No lines to read is not "
+            "'no lines beyond the pin'"
+        )
+    else:
+        verdict = "clean"
+        why = f"every changed line across every file is a {what} line or a comment"
+    return _part(ecosystem, files, verdict, why, beyond=beyond, comment_lines=comments)
+
+
+def _unclaimed(files: list[dict[str, Any]]) -> dict[str, Any]:
+    """The files no covered ecosystem claims, judged together."""
+    names = sorted(entry.get("filename") or "" for entry in files)
+    lockfile = next((n for n in names if _basename(n) in UNSUPPORTED_LOCKFILES), "")
+    if lockfile:
+        # Not `beyond`: nothing here says the bump reached into source, only that
+        # the rule for judging it is not in this plugin. The files beside it go with
+        # it, because which of them is its manifest is that ecosystem's to say.
+        base = _basename(lockfile)
+        return _part(
+            "unsupported",
+            files,
+            UNDERIVABLE,
+            f"the diff carries a {base} ({UNSUPPORTED_LOCKFILES[base]}). This plugin "
+            "verifies uv.lock, GitHub Actions and pre-commit end to end and nothing "
+            "else — report that boundary, and do not improvise a recipe from the shape "
+            "of the ones that are here",
+        )
+    beyond = [name for name in names if _basename(name) not in MANIFESTS]
+    if beyond:
+        return _part(
+            "unknown",
+            files,
+            "beyond",
+            "the diff changes a file that is no manifest and lockfile, workflow or hook "
+            "config this plugin knows",
+            beyond=beyond,
+        )
+    # Every file is a manifest this plugin knows and none came with a lockfile — a
+    # `pyproject.toml`-only bump, pip with nothing locked. `beyond` naming nothing is
+    # the one verdict a reader cannot act on: it reaches the report as "this bump
+    # reaches past the manifest" over a blank list. No rule applied is the honest answer.
+    return _part(
+        "unknown",
+        files,
+        UNDERIVABLE,
+        f"{', '.join(names)} changed and no lockfile this plugin covers did — there is no "
+        "scope rule to apply, so the gate was not evaluated. Report the boundary",
+    )
 
 
 def scope(files: list[dict[str, Any]] | None, source: str) -> dict[str, Any]:
@@ -560,10 +607,19 @@ def scope(files: list[dict[str, Any]] | None, source: str) -> dict[str, Any]:
     Three states like everything else here, and the third is the one that
     matters. A gate that cannot be evaluated must not answer **clean** — that is
     the answer which lets Phases 4 and 5 run.
+
+    **One PR can move several ecosystems** (Dependabot's `multi-ecosystem-groups`), so
+    the files are divided, each part is judged by its own ecosystem's rule as it would
+    be alone, and the PR takes the most severe answer (#192). Until 0.65.0 one
+    ecosystem's rule judged them all, and a workflow beside a `uv.lock` was beyond a
+    pin that was never its own.
     """
-    empty: dict[str, Any] = {"files": [], "beyond": [], "comment_lines": 0, "source": source}
+    empty: dict[str, Any] = {"files": [], "beyond": [], "comment_lines": 0, "parts": []}
     if files is None:
-        return {"verdict": UNDERIVABLE, "ecosystem": UNDERIVABLE, "why": source, **empty}
+        return {
+            "verdict": UNDERIVABLE, "ecosystem": UNDERIVABLE,
+            "why": source, "source": source, **empty,
+        }  # fmt: skip
 
     names = sorted(entry.get("filename") or "" for entry in files)
     if not names:
@@ -575,60 +631,54 @@ def scope(files: list[dict[str, Any]] | None, source: str) -> dict[str, Any]:
                 "nothing and establishes nothing — the same shape as a gate list that "
                 "iterates zero times"
             ),
+            "source": source,
             **empty,
         }
 
-    ecosystem, why = _ecosystem(names)
-    common = {"files": names, "comment_lines": 0, "source": source}
+    locked = any(_basename(name) == "uv.lock" for name in names)
+    claimed: dict[str, list[dict[str, Any]]] = {}
+    for entry in files:
+        who = _claimant(entry.get("filename") or "", locked=locked)
+        claimed.setdefault(who, []).append(entry)
 
-    if ecosystem == "unsupported":
-        # Not `beyond`: nothing here says the bump reached into source, only that
-        # the rule for judging it is not in this plugin.
-        return {"verdict": UNDERIVABLE, "ecosystem": ecosystem, "why": why, "beyond": [], **common}
+    parts = [
+        _line_gate(claimed[ecosystem], ecosystem)
+        if ecosystem in PIN_LINE
+        else _part(
+            ecosystem,
+            claimed[ecosystem],
+            "clean",
+            "every changed file is the manifest or the lockfile",
+        )
+        for ecosystem in COVERED
+        if ecosystem in claimed
+    ]
+    if "" in claimed:
+        parts.append(_unclaimed(claimed[""]))
 
-    if ecosystem == "uv.lock":
-        beyond = [n for n in names if n.rsplit("/", 1)[-1] not in MANIFESTS]
-        return {
-            "verdict": "beyond" if beyond else "clean",
-            "ecosystem": ecosystem,
-            "beyond": beyond,
-            "why": (
-                "the diff reaches past the manifest and the lockfile"
-                if beyond
-                else "every changed file is the manifest or the lockfile"
-            ),
-            **common,
-        }
-
-    if ecosystem in PIN_LINE:
-        return _line_gate(files, ecosystem, common)
-
-    beyond = [n for n in names if n.rsplit("/", 1)[-1] not in MANIFESTS]
-    if not beyond:
-        # Every file is a manifest this plugin knows and none is a lockfile — a
-        # `pyproject.toml`-only bump, pip with nothing locked. The filter empties
-        # and `beyond` naming nothing is the one verdict a reader cannot act on:
-        # it reaches the report as "this bump reaches past the manifest" over a
-        # blank list. No rule applied is the honest answer.
-        return {
-            "verdict": UNDERIVABLE,
-            "ecosystem": ecosystem,
-            "beyond": [],
-            "why": (
-                "every changed file is a manifest and none of them is a lockfile this "
-                "plugin covers — there is no scope rule to apply, so the gate was not "
-                "evaluated. Report the boundary"
-            ),
-            **common,
-        }
+    # A file nobody claims is not an ecosystem, so it is named only where nothing else is.
+    ecosystems = [part["ecosystem"] for part in parts if part["ecosystem"] != "unknown"]
+    verdicts = {part["verdict"] for part in parts}
+    verdict = next(v for v in ("beyond", UNDERIVABLE, "clean") if v in verdicts)
+    if len(parts) == 1:
+        why = parts[0]["why"]
+    elif verdict == "clean":
+        why = "each changed file passes its own ecosystem's rule"
+    else:
+        why = "; ".join(
+            part["why"] if part["ecosystem"] == "unknown" else f"{part['ecosystem']}: {part['why']}"
+            for part in parts
+            if part["verdict"] == verdict
+        )
     return {
-        "verdict": "beyond",
-        "ecosystem": ecosystem,
-        "beyond": beyond,
-        "why": (
-            "the diff matches no manifest this plugin knows and is not confined to workflow files"
-        ),
-        **common,
+        "verdict": verdict,
+        "ecosystem": " ".join(ecosystems) or "unknown",
+        "why": why,
+        "files": names,
+        "beyond": [line for part in parts for line in part["beyond"]],
+        "comment_lines": sum(part["comment_lines"] for part in parts),
+        "source": source,
+        "parts": parts,
     }
 
 
@@ -770,8 +820,15 @@ def render(report: dict[str, Any]) -> None:
     print(f"\n=== scope: {sc['verdict'].upper()}  [{sc['ecosystem']}]")
     print(f"    {sc['why']}")
     print(f"    read from {sc['source']}")
-    for filename in sc["files"]:
-        print(f"      {filename}")
+    several = " " in sc["ecosystem"]
+    for part in sc["parts"] if several else [sc]:
+        if several:
+            print(f"      {part['ecosystem']}: {part['verdict']}")
+        for filename in part["files"]:
+            print(f"      {'  ' if several else ''}{filename}")
+    if several:
+        print("    One PR moves all of these. Phases 1 to 5 run each one's method, and the")
+        print("    report gives one verdict, the most severe: there is one commit to merge.")
     if sc["comment_lines"]:
         print(f"    {sc['comment_lines']} changed line(s) are comments, inside the pin but")
         print("    worth reading: a compiler that emits workflows records its pins in")
@@ -907,7 +964,9 @@ def shell(report: dict[str, Any]) -> None:
     print(f"MAY_EXECUTE={'yes' if cls['execute'] else 'no'}")
     # Phase 1's gate and the ecosystem it was judged under. Both were the
     # reader's, and both decide whether Phases 4 and 5 get a shell.
-    print(f"ECOSYSTEM={sc['ecosystem']}")
+    # Quoted where it is several: bare, `A=b c` runs `c` and leaves `A` unset.
+    several = " " in sc["ecosystem"]
+    print(f'ECOSYSTEM="{sc["ecosystem"]}"' if several else f"ECOSYSTEM={sc['ecosystem']}")
     print(f"SCOPE_GATE={sc['verdict']}")
     if sc["verdict"] != "clean":
         print("#   Not clean. Phase 1 stops the audit here; see the report output")
