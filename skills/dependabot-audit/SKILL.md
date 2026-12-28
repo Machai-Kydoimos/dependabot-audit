@@ -1002,14 +1002,13 @@ if Phase 0 found the base rewritten — and the repo's own gates.*
 **The question: does this change what runs here, or what this repo's gates
 accept?** Not "is it safe". For `uv.lock` you can measure it, and you must —
 predicting it from the changelog is what this phase exists to replace. For
-GitHub Actions you cannot run the thing at all, so the method is different and
-the section for it is below.
+GitHub Actions you cannot run the thing at all, so CI's own logs are read.
 
 | Ecosystem | Method |
 |---|---|
 | `pre-commit` | `references/pre-commit.md` § Phase 4 — **the hook definition is where the behaviour lives.** `scripts/precommit.py` diffs `.pre-commit-hooks.yaml` between the two revs field by field; then measure the blast radius in this repo, because the hook says what it now *selects* and not how much of this tree that is |
 | `uv.lock` | `references/uv-lock.md` § Phase 4 — **measure it.** `scripts/gate_diff.py` runs each gate at the locked, proposed and latest versions in `$SCRATCH/base-<N>` and compares what each run *did to the files* |
-| GitHub Actions | `references/actions.md` § Phase 4 — an action cannot be run locally at two versions, so the method is reading the release notes **and then establishing whether this repo's workflows are in the change's scope at all** |
+| GitHub Actions | `references/actions.md` § Phase 4 — `scripts/actions.py` diffs `action.yml` and names **the tool each pin installs**, which no release note need mention; then the notes, **and whether this repo's workflows are in the change's scope at all** |
 
 **Measure on the merge base, not on the PR's tree.** This is the difference
 between finding the change and missing it, and the wrong choice fails silently: a

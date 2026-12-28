@@ -11,6 +11,56 @@ patch.
 
 ## [Unreleased]
 
+## [0.66.0] — 2026-12-28
+
+The tool an action installs is audited with the action (#218). `fpga-board-sim` #494
+bumped setup-uv from 10.4.0 to 10.4.2, and with it the uv that repository's CI runs, from
+0.13.9 to 0.13.12. The release notes speak of checksums and a mirror setting, `action.yml`
+changed one description, and nothing in the procedure asked about uv.
+
+### `actions.py` reads it from the job logs (#218)
+
+Each action keeps its tool's version somewhere of its own, and an input like `version:
+latest` is resolved while the job runs. The log of the step says what was installed,
+whatever the action. The new script takes each job that ran the new pin on the PR, finds
+the same job's nearest run on the old pin, and compares the versions the two logs name.
+
+For a tool that moved, it prints the advisories the tool's own repository publishes, each
+with the row of Phase 7's table it selects, and the range for `changelog.py`. It asks the
+tool's own repository because the usual sources can be behind it: on 2026-12-28 only uv's
+own list had GHSA-vjvj-3m3f-fgmm, which covers the 0.13.9 that #494 replaces.
+
+It also takes over the `action.yml` diff that Phase 4 asked for by hand, and says of each
+input that changed whether this repository sets it. That is part of #180.
+
+**The pin is not the only thing that can move a version**, and only what the pin moved is
+*introduced by this PR*. The script leaves the row `underivable` where
+
+- the newer version came out less than a day before the earlier of the two runs, so the
+  date may have moved it;
+- the workflow set one of the action's inputs differently at the time of the older run;
+- a file of the repository names the new version itself.
+
+If the two runs had different runner images, it says so.
+
+**What could not be seen is said**, as `NOT OBSERVED`, and is never a clean exit: a
+workflow that did not run on the PR, a log GitHub no longer has, a job with no run on the
+old pin. Exit 0 means that every manifest is identical and every version printed was
+printed on both pins.
+
+### What it was tried on
+
+- **#494 and #495**, whose answers were known: uv's move and its advisory from one command
+  in 7 seconds, and no action moved in the other. Setting the versions to 0.12.4 and
+  0.12.12 gives the **Hold** that #218 describes, on GHSA-2cv4-cqwr-gwf7.
+- **54 public PRs** bumping 18 actions, read-only. The logs of 34 could be compared, and 8
+  showed a version move: typos, lychee, zizmor, cargo-binstall, nextest and what
+  cibuildwheel installs. In 14, no workflow that holds the pin had run.
+- **89 mutations** of the script, each caught by a named test.
+
+The references lose 1,282 bytes for it: the download the script replaces,
+and the account of how that download could fail without a word.
+
 ## [0.65.0] — 2026-12-28
 
 A Dependabot PR that moves several ecosystems at once can be audited (#192). Until now it
@@ -8398,7 +8448,8 @@ gives the read-only subset a name.
 - Repo specifics are derived every run and never cached; only non-derivable
   landmines are persisted, via the Phase 8 learning loop.
 
-[Unreleased]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.65.0...HEAD
+[Unreleased]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.66.0...HEAD
+[0.66.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.65.0...v0.66.0
 [0.65.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.64.0...v0.65.0
 [0.64.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.63.0...v0.64.0
 [0.63.0]: https://github.com/Machai-Kydoimos/dependabot-audit/compare/v0.62.0...v0.63.0
