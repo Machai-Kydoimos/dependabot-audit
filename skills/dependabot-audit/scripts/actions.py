@@ -96,7 +96,9 @@ USES = re.compile(
     r"""["']?\s*(?:#\s*(?P<comment>\S+))?"""
 )
 STAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT\S+Z ?")
-COLOUR = re.compile(r"\x1b\[[0-9;]*m")
+# What a terminal acts on: the colours the runner prints a command in, and whatever else
+# a step wrote. gh's guard against it is off for a log, so it ends here.
+CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 HEADER = "##[group]Run "
 IMAGE = re.compile(r"##\[group\]Runner Image\n\S+ Image: (\S+)\n\S+ Version: (\S+)")
 
@@ -167,10 +169,20 @@ def _git(args: list[str], *, ok: tuple[int, ...] = (0,)) -> str:
     return proc.stdout
 
 
+# Since 2.97.0 `gh api` refuses text with a terminal escape in it, which every job log has,
+# unless this allows it. An older gh does not know the flag.
+VERBATIM = "--allow-escape-sequences"
+ABSENT = re.compile(r"\bHTTP 4(?:04|10)\b")
+
+
+class Unread(Exception):
+    """A call that failed, and not because what it asked for is not there."""
+
+
 def _gh(args: list[str]) -> str | None:
-    """`gh` stdout, or None where the call failed. An expired log, a tag with no release
-    and a file under its other name all answer 404, so each caller says what that leaves
-    open. A log is any bytes a job printed, hence `errors`."""
+    """`gh` stdout, or None where GitHub has no such thing: 404 for a tag with no release
+    or a file under its other name, 410 for an expired log. Each caller says what that
+    leaves open. A log is any bytes a job printed, hence `errors`."""
     try:
         proc = subprocess.run(  # noqa: S603
             ["gh", *args],  # noqa: S607
@@ -183,8 +195,15 @@ def _gh(args: list[str]) -> str | None:
     except FileNotFoundError:
         fail("`gh` is not on PATH; the runs and their logs are GitHub's")
     except subprocess.TimeoutExpired:
+        raise Unread(f"no answer in {TIMEOUT}s") from None
+    if proc.returncode == 0:
+        return proc.stdout
+    if VERBATIM in args and "unknown flag" in proc.stderr:
+        return _gh([arg for arg in args if arg != VERBATIM])
+    if ABSENT.search(proc.stderr):
         return None
-    return proc.stdout if proc.returncode == 0 else None
+    said = proc.stderr.strip().partition("\n")[0].removeprefix("gh: ")
+    raise Unread(said[:200] or f"gh exited {proc.returncode}")
 
 
 Call = tuple[str, ...]
@@ -196,14 +215,28 @@ class Reader:
 
     def __init__(self) -> None:
         self._kept: dict[Call, str | None] = {}
+        self.failed: dict[Call, str] = {}  # and why: these read as absent above
 
     def __call__(self, *calls: Call) -> list[str | None]:
         new = [call for call in dict.fromkeys(calls) if call not in self._kept]
         if new:
             with ThreadPoolExecutor(THREADS) as pool:
-                found = pool.map(lambda call: _gh(["api", *call]), new)
-                self._kept |= zip(new, found, strict=True)
+                self._kept |= zip(new, pool.map(self._ask, new), strict=True)
         return [self._kept[call] for call in calls]
+
+    def _ask(self, call: Call) -> str | None:
+        try:
+            return _gh(["api", *call])
+        except Unread as exc:
+            self.failed[call] = str(exc)
+            return None
+
+    def failures(self) -> list[str]:
+        """One line, whatever each caller made of them: to a caller, a rate limit and a
+        run that never was look the same."""
+        reasons = list(self.failed.values())
+        return [f"{len(reasons)} call(s) to GitHub failed, the first with: {reasons[0]}"
+                ] if reasons else []  # fmt: skip
 
     def rows(self, call: Call) -> list[dict[str, Any]] | None:
         """The answer of a `--jq` filter that emits one object per line."""
@@ -235,7 +268,7 @@ def jobs_of(repo: str, run: dict[str, Any]) -> Call:
 
 def log_of(repo: str, job: dict[str, Any]) -> Call:
     """Per job. The archive of a whole run held 1 of its 26 jobs when it was tried."""
-    return (f"repos/{repo}/actions/jobs/{job['id']}/logs",)
+    return (f"repos/{repo}/actions/jobs/{job['id']}/logs", VERBATIM)
 
 
 def manifests(action: str, ref: str) -> list[Call]:
@@ -466,7 +499,7 @@ def steps_in(log: str, uses: str) -> list[list[str]]:
     now: list[str] | None = None
     depth = own = 0
     for raw in log.splitlines():
-        line = COLOUR.sub("", STAMP.sub("", raw, count=1))
+        line = CONTROL.sub("", STAMP.sub("", raw, count=1))
         if line.startswith("##[start-action "):
             depth += 1
         elif line.startswith("##[end-action "):
@@ -693,7 +726,9 @@ def seen_on(
                     first = Seen(path, run, job, sets | by_default)
                     picked.setdefault(match["shown"], first).names.add(str(job["name"]))
         if not picked:
-            unseen.append(f"{posixpath.basename(path)}: no job that holds it ran on this commit")
+            unseen.append(
+                f"{posixpath.basename(path)}: no job that holds it was seen to run on this commit"
+            )
         seen += picked.values()
     if len(seen) > JOBS:
         unseen.append(f"{len(seen) - JOBS} more job(s) hold it than the {JOBS} read")
@@ -702,10 +737,13 @@ def seen_on(
     calls = [log_of(repo, one.job) for one in seen]
     logs = read(*calls, *(jobs_of(repo, run) for first in near.values() for run in first))
     reasons = collections.Counter[str]()
-    for one, log in zip(seen, logs, strict=False):
+    for one, call, log in zip(seen, calls, logs, strict=False):
         one.steps, one.images = steps_in(log or "", uses), ("", image_of(log or ""))
         if not one.steps:
-            why = "could not be read" if log is None else "has no step at this pin: it was skipped"
+            why = "has no step at this pin: it was skipped"
+            if log is None:
+                gone = "is gone: GitHub keeps one for 90 days"
+                why = "could not be read" if call in read.failed else gone
             reasons[f"{posixpath.basename(one.path)}: the job's log {why}"] += 1
     unseen += [f"{why} ({n} job(s))" for why, n in reasons.items()]
     seen = [one for one in seen if one.steps]
@@ -727,6 +765,7 @@ def pair_up(bump: Bump, seen: list[Seen], read: Reader, repo: str) -> list[str]:
     for path in dict.fromkeys(one.path for one in seen):
         jobs = [one for one in seen if one.path == path]
         near = nearest(read, repo, path, jobs[0].run)
+        lost = collections.Counter[str]()
         for run in near:
             here = []
             by_name = {job["name"]: job for job in ran(read, repo, run)}
@@ -738,17 +777,25 @@ def pair_up(bump: Bump, seen: list[Seen], read: Reader, repo: str) -> list[str]:
                     here.append((one, job))
             for (one, _), log in zip(here, read(*(log_of(repo, j) for _, j in here)), strict=True):
                 olds = steps_in(log or "", uses)
+                lost[one.job["name"]] += log is None
                 if olds and (not one.olds or not one.set_apart(olds)):
                     one.other, one.olds = run, olds
                     one.images = image_of(log or ""), one.images[1]
             if all(one.settled() for one in jobs):
                 break
-        alone = sum(not one.olds for one in jobs)
+        alone = [one.job["name"] for one in jobs if not one.olds]
         if alone:
             why = f"no run on the old pin among the {len(near)} nearest"
+            if not near:
+                why = "no other run of it was found"
+            elif logs := sum(lost[name] for name in alone):
+                why = (
+                    f"no log of the old pin among the {len(near)} nearest runs "
+                    f"({logs} log(s) gone or unread)"
+                )
             unseen.append(
-                f"{posixpath.basename(path)}: {why if near else 'it has no other run'} "
-                f"({alone} job(s)), so what moved is not known"
+                f"{posixpath.basename(path)}: {why}, in {len(alone)} job(s), so what moved is "
+                f"not known"
             )
     return unseen
 
@@ -1096,6 +1143,7 @@ def main() -> int:
         if listed is None:
             tally.missed([f"{args.tool}'s own advisories could not be listed"])
         print(f'    changelog.py range: "{args.tool} {args.old} {args.new}"')
+        tally.missed(read.failures())
         return tally.result(f"{listed or 'no'} advisories listed")
     if not (args.owner and args.name and args.ref and args.base):
         parser.error("--owner, --name, --ref and --base go together; or --tool, --from and --to")
@@ -1145,6 +1193,7 @@ def main() -> int:
         report_tools(pairs, args.ref, read, tally)
     for pin in added:
         print(f"\n{pin}  ADDED by this PR: there is no old pin to compare it with")
+    tally.missed(read.failures())
     also = f", {len(added)} added" if added else ""
     code = tally.result(
         f"{len(moved)} action(s) bumped{also}: {tally.changed} interface change(s), "

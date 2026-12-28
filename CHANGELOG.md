@@ -45,8 +45,17 @@ If the two runs had different runner images, it says so.
 
 **What could not be seen is said**, as `NOT OBSERVED`, and is never a clean exit: a
 workflow that did not run on the PR, a log GitHub no longer has, a job with no run on the
-old pin. Exit 0 means that every manifest is identical and every version printed was
-printed on both pins.
+old pin. A call to GitHub that failed is named with its reason, because a rate limit would
+otherwise look like a run that never was. Exit 0 means that every manifest is identical and
+every version printed was printed on both pins.
+
+**It reads a log with a current `gh` and with an older one.** Since 2.97.0 `gh api` refuses
+text that holds a terminal escape sequence, and the runner prints every command of a job in
+colour. The first run of the live checks on GitHub's own runner, which has 2.107.0, found
+that no log could be read there. The script now passes `--allow-escape-sequences`, leaves it
+out where `gh` does not know it, and removes the sequences itself. Nothing else the plugin
+reads as text held one: 63 changelogs and hook files found in 62 repositories, and the entry
+files of 15 actions.
 
 ### What it was tried on
 
@@ -56,7 +65,8 @@ printed on both pins.
 - **54 public PRs** bumping 18 actions, read-only. The logs of 34 could be compared, and 8
   showed a version move: typos, lychee, zizmor, cargo-binstall, nextest and what
   cibuildwheel installs. In 14, no workflow that holds the pin had run.
-- **89 mutations** of the script, each caught by a named test.
+- **Four versions of `gh`**, from 2.87.3 to 2.108.0, on one of this repository's own logs.
+- **107 mutations** of the script, each caught by a named test.
 
 The references lose 1,282 bytes for it: the download the script replaces,
 and the account of how that download could fail without a word.

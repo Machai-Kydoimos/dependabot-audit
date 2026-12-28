@@ -2,8 +2,10 @@
 
 `actions.py` learns which tool an action installs from the log of the step that ran it.
 The hermetic suite fakes `gh` with trimmed logs, so it can only agree with what they
-said on the day. Five facts are GitHub's to change:
+said on the day. Six facts are GitHub's to change:
 
+- `gh api` hands a log over, colours and all. Since 2.97.0 that takes a flag, which the
+  first run of this file on GitHub's own runner found, and an older `gh` rejects it;
 - a step's block opens with `Run <uses>`, the pin included;
 - `with:` under it lists the inputs as the runner resolved them, the manifest's names;
 - the job's record lists a step without a `name:` under the same `Run <uses>`;
@@ -62,7 +64,7 @@ class TestWhatAJobsLogSays(unittest.TestCase):
         cls.log = cls.read(actions.log_of(REPO, cls.job))[0] or ""
 
     def test_each_step_opens_with_its_pin_and_its_inputs(self):
-        self.assertTrue(self.log, "its log was not read: does the token have `actions: read`?")
+        self.assertTrue(self.log, f"its log was not read: {self.read.failures() or 'gone'}")
         listed = [s.removeprefix("Run ") for s in self.job["steps"] if s.startswith("Run actions/")]
         self.assertTrue(listed, f"the job's record names no step by its pin: {self.job}")
         for uses in listed:

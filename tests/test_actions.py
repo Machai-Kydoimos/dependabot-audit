@@ -6,7 +6,7 @@ installs went from 0.13.9 to 0.13.12 (#218). Nothing in the procedure asked.
 
 The logs here are real, trimmed: that PR's Lint job, and the same job a minute later
 on #495, which still had the old pin. No network: `_gh` is the single seam, and the
-pull request is a real commit in a throwaway repository.
+pull request is a real commit in a throwaway repository. `TestTheCallItself` runs `_gh`.
 
     python3 -m unittest discover -s tests -v
 """
@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -234,12 +235,16 @@ class World(unittest.TestCase):
         self.released = {"astral-sh/uv 0.13.12": "2026-12-01T22:25:48Z"}
         self.advisories = {"astral-sh/uv": UV_ADVISORIES}
         self.calls = []
+        self.refused: dict[str, str] = {}  # the end of a path: why `gh` could not read it
         self.start = "."  # the directory it is run from
         self.config: dict[str, str] = {}
 
     def gh(self, args):
         path = next(a for a in args if a.startswith("repos/"))
         self.calls.append(path)
+        for end, why in self.refused.items():
+            if path.endswith(end):
+                raise actions.Unread(why)
         if "/actions/runs?head_sha=" in path:
             self.assertIn(self.head, path, "the runs asked for are not the PR head's")
             return self.rows(self.head_runs)
@@ -562,7 +567,7 @@ class TestWhatWasNotObserved(World):
 
     def test_a_run_whose_jobs_were_all_skipped(self):
         self.jobs[50807060939] = [job(1, "Lint & type-check", "skipped")]
-        self.unseen(r"ci\.yml: no job that holds it ran on this commit")
+        self.unseen(r"ci\.yml: no job that holds it was seen to run on this commit")
 
     def test_a_run_that_has_not_finished(self):
         self.head_runs = [workflow_run(50807060939, "2026-12-21T13:05:37Z", status="in_progress")]
@@ -572,13 +577,45 @@ class TestWhatWasNotObserved(World):
         self.logs = dict.fromkeys(self.logs, "2026-12-21T13:05:49Z ##[group]Run uv sync\n")
         self.unseen(r"log has no step at this pin")
 
-    def test_a_log_that_could_not_be_read(self):
+    def test_a_log_that_is_gone(self):
         self.logs = {}
-        self.unseen(r"log could not be read")
+        self.unseen(r"log is gone: GitHub keeps one for 90 days")
+
+    def test_a_call_that_failed_says_why(self):
+        """What every log read said on a gh newer than 2.96.0, and what a token without
+        `actions: read` gets. Neither is a log that is gone."""
+        self.refused = {"/logs": "Resource not accessible by integration (HTTP 403)"}
+        code, out = self.audit()
+        self.assertEqual(code, 1)
+        self.assertRegex(out, r"NOT OBSERVED: ci\.yml: the job's log could not be read \(2 job")
+        self.assertRegex(
+            out, r"NOT OBSERVED: 2 call\(s\) to GitHub failed, the first with: Resource not acc"
+        )
+        self.assertIn("2 not observed", out)
+        self.assertNotIn("90 days", out)
+
+    def test_a_failed_call_is_named_even_where_nothing_else_is_missing(self):
+        """The date of a release only places a move, so without it the rest still stands."""
+        self.refused = {"/releases/tags/0.13.12": "API rate limit exceeded (HTTP 403)"}
+        code, out = self.audit()
+        self.assertEqual(code, 1)
+        self.assertIn("0.13.9 -> 0.13.12", out)
+        self.assertRegex(out, r"NOT OBSERVED: 1 call\(s\) to GitHub failed, .*: API rate limit exc")
+
+    def test_the_old_pins_logs_are_gone(self):
+        """There were runs on the old pin, so *no run on the old pin* would be false."""
+        self.logs |= dict.fromkeys((11, 12, 13, 21, 22))
+        self.unseen(
+            r"ci\.yml: no log of the old pin among the 2 nearest runs \(4 log\(s\) gone or unread\)"
+        )
+
+    def test_older_runs_that_had_a_third_pin_are_no_lost_logs(self):
+        self.logs |= dict.fromkeys((11, 12, 13, 21, 22), OLD_LOG.replace(OLD, V10_0_1))
+        self.unseen(r"ci\.yml: no run on the old pin among the 2 nearest, in 2 job\(s\)")
 
     def test_no_run_on_the_old_pin(self):
         self.other_runs = self.head_runs
-        self.unseen(r"ci\.yml: it has no other run")
+        self.unseen(r"ci\.yml: no other run of it was found")
 
     def test_the_versions_the_new_pin_installs_are_still_named(self):
         """With no old run to compare, the tool's version is known and its move is not."""
@@ -596,7 +633,7 @@ class TestWhatWasNotObserved(World):
         self.assertEqual(read, {"1/logs", "2/logs", "21/logs", "22/logs"})
 
     def test_an_expired_log_sends_it_to_the_next_run(self):
-        """GitHub keeps logs for 90 days, and a deleted one answers 404."""
+        """GitHub keeps logs for 90 days, and an expired one answers 410."""
         self.logs |= {11: None, 12: None, 13: None}
         _, out = self.audit()
         self.assertIn("50007651129", out)
@@ -1292,6 +1329,10 @@ class TestAToolItsLogDoesNotPlace(World):
         code, out = self.run_script(argv)
         self.assertEqual(code, 1)
         self.assertIn("NOT OBSERVED: astral-sh/uv's own advisories could not be listed", out)
+        self.assertNotIn("call(s) to GitHub failed", out, "a repository without a list is a 404")
+        self.refused = {"/security-advisories?per_page=100": "HTTP 502"}
+        _, out = self.run_script(argv)
+        self.assertIn("NOT OBSERVED: 1 call(s) to GitHub failed, the first with: HTTP 502", out)
 
     def test_the_tool_call_asks_whether_the_date_moved_it(self):
         argv = ["--tool", "astral-sh/uv", "--from", "0.12.4", "--to", "0.12.12", "--ran"]
@@ -1344,6 +1385,19 @@ class TestWhatItCannotRunItDoesNotAnswer(World):
                 code, _ = self.run_script(argv)
                 self.assertEqual(code, 2)
 
+    def test_nothing_a_terminal_acts_on_is_passed_on(self):
+        """gh's own guard against it is lifted for a log, so this is the only one left."""
+        self.logs = {
+            number: str(text).replace(
+                "Downloading uv", "\x1b]0;title\x07\x1b[2J\x9b1mDownloading \x1b[1muv\x1b[0m"
+            )
+            for number, text in self.logs.items()
+        }
+        code, out = self.audit()
+        self.assertEqual(code, 1)
+        self.assertIn('Downloading uv from "https://releases.astral.sh', out)
+        self.assertEqual([c for c in out if not (c.isprintable() or c == "\n")], [])
+
     def test_a_crash_is_never_a_finding(self):
         with (
             mock.patch("actions.main", side_effect=RuntimeError("boom")),
@@ -1352,6 +1406,60 @@ class TestWhatItCannotRunItDoesNotAnswer(World):
         ):
             actions.cli()
         self.assertEqual(raised.exception.code, 2)
+
+
+class TestTheCallItself(unittest.TestCase):
+    """The rest of this file replaces `_gh`, so it could not see that a current `gh`
+    refuses every job log. The first live run did. Here `_gh` runs, against stand-ins
+    that answer as gh 2.96.0 and 2.108.0 did on 2026-12-28 for one of this repository's
+    own logs."""
+
+    FLAG = 'for a in "$@"; do [ "$a" = --allow-escape-sequences ] && allowed=1; done\n'
+    OLDER = (
+        'if [ "$allowed" ]; then echo "unknown flag: --allow-escape-sequences" >&2; exit 1; fi\n'
+    )
+    NEWER = (
+        'if [ -z "$allowed" ]; then echo "the response contains terminal escape sequences; '
+        'pass --allow-escape-sequences to output it anyway" >&2; exit 1; fi\n'
+    )
+    LOG = "\ufeff2026-12-21T13:05:51Z \x1b[36;1muv sync\x1b[0m\n"
+
+    def call(self, script):
+        with tempfile.TemporaryDirectory() as tmp:
+            gh = pathlib.Path(tmp, "gh")
+            gh.write_text(f"#!/bin/sh\n{script}", encoding="utf-8")
+            gh.chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": f"{tmp}:{os.environ['PATH']}"}):
+                return actions._gh(["api", *actions.log_of("o/r", {"id": 1})])
+
+    def test_a_log_is_read_by_a_gh_on_either_side_of_the_flag(self):
+        """2.97.0 refuses text with an escape in it unless the flag is there, and the
+        runner prints every command in colour. 2.96.0 does not know the flag."""
+        show = f"cat <<'END'\n{self.LOG}END\n"
+        for gh, answers in (("2.96.0", self.OLDER), ("2.108.0", self.NEWER)):
+            with self.subTest(gh=gh):
+                self.assertEqual(self.call(self.FLAG + answers + show), self.LOG)
+
+    def test_what_is_not_there_is_no_failure(self):
+        for said in ("gh: Not Found (HTTP 404)", "gh: Server Error (HTTP 410)", "gh: HTTP 410"):
+            with self.subTest(said=said):
+                self.assertIsNone(self.call(f"echo '{said}' >&2; exit 1"))
+
+    def test_any_other_failure_raises_with_its_reason(self):
+        for script, why in (
+            ("echo 'gh: Must have admin rights (HTTP 403)' >&2; exit 1", "Must have admin rights"),
+            ("echo 'gh: HTTP 502' >&2; echo 'more' >&2; exit 1", r"^HTTP 502$"),
+            ("exit 4", "gh exited 4"),
+        ):
+            with self.subTest(why=why), self.assertRaisesRegex(actions.Unread, why):
+                self.call(script)
+
+    def test_a_call_that_hangs_raises_too(self):
+        with (
+            mock.patch("actions.TIMEOUT", 0.05),
+            self.assertRaisesRegex(actions.Unread, "no answer in"),
+        ):
+            self.call("exec sleep 5")
 
 
 if __name__ == "__main__":
