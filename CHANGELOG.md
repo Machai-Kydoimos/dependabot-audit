@@ -31,7 +31,9 @@ tool's own repository because the usual sources can be behind it: on 2026-12-28 
 own list had GHSA-vjvj-3m3f-fgmm, which covers the 0.13.9 that #494 replaces.
 
 It also takes over the `action.yml` diff that Phase 4 asked for by hand, and says of each
-input that changed whether this repository sets it. That is part of #180.
+input that changed whether this repository sets it. That is part of #180. The references
+lose 1,282 bytes for it: the download by hand, and the account of how that download could
+fail without a word.
 
 **The pin is not the only thing that can move a version**, and only what the pin moved is
 *introduced by this PR*. The script leaves the row `underivable` where
@@ -68,8 +70,17 @@ files of 15 actions.
 - **Four versions of `gh`**, from 2.87.3 to 2.108.0, on one of this repository's own logs.
 - **107 mutations** of the script, each caught by a named test.
 
-The references lose 1,282 bytes for it: the download the script replaces,
-and the account of how that download could fail without a word.
+**A whole audit** of #494, by a fresh session in a fresh clone on this version: merge
+as-is, confidence high, for $1.51. The uv move and its advisory came from the one call.
+0.63.0's audit of the same PR reached the same verdict, and found both with commands of its
+own, which it listed as a gap in the procedure.
+
+Two findings for a later version, neither from that audit:
+
+- **From a subfolder, `runners.py` and `currency.py` find no workflow** and report that as
+  clean, at exit 0 (#227).
+- **`uv.lock` audits ask only OSV.** 15 advisories that only their own projects list cover
+  versions `fpga-board-sim` locks today (#228).
 
 ## [0.65.0] — 2026-12-28
 
