@@ -11,7 +11,7 @@ patch.
 
 ## [Unreleased]
 
-## [0.65.0] — 2026-12-27
+## [0.65.0] — 2026-12-28
 
 A Dependabot PR that moves several ecosystems at once can be audited (#192). Until now it
 was held at Phase 1 however clean each part was, and `fpga-board-sim`'s configuration
